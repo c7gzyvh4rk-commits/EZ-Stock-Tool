@@ -14,6 +14,9 @@ import worker from "../worker.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = Number(process.env.PORT || 8787);
+if (!process.env.SEC_UA) {
+  console.warn('Hinweis: SEC_UA ist nicht gesetzt. Bitte starten mit SEC_UA="EZ-Stock-Tool deine@email.de" (Vorgabe der SEC).');
+}
 const env = { SEC_UA: process.env.SEC_UA || "EZ-Stock-Tool kontakt@example.com" };
 
 // Mini-Cache im Speicher, damit wiederholte Abrufe die SEC schonen.

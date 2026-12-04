@@ -4,8 +4,9 @@
 //                      und gibt sie mit CORS-Headern an den Browser zurück.
 //  2. alles andere  -> liefert die statische Seite (public/index.html) über das ASSETS-Binding aus.
 //
-// Umgebungsvariable SEC_UA (Pflicht für SEC): z. B. "EZ-Stock-Tool deinname@example.com"
+// Secret SEC_UA (Pflicht für SEC): z. B. "EZ-Stock-Tool deinname@example.com"
 // Die SEC verlangt einen User-Agent mit Kontaktangabe: https://www.sec.gov/os/accessing-edgar-data
+// Setzen: Cloudflare-Dashboard -> Settings -> Variables and Secrets, oder `npx wrangler secret put SEC_UA`.
 
 const ALLOWED_HOSTS = new Set([
   "www.sec.gov",
@@ -54,8 +55,13 @@ export async function handleApi(request, env, ctx) {
   // User-Agent je Quelle: SEC verlangt Kontaktangabe, Yahoo erwartet einen Browser,
   // FRED weist Browser-ähnliche Agents ohne JavaScript ab.
   const isSec = t.hostname.endsWith("sec.gov");
+  if (isSec && !(env && env.SEC_UA)) {
+    return json(500, {
+      error: "SEC_UA fehlt: Im Cloudflare-Dashboard unter Workers & Pages → ez-stock-tool → Settings → Variables and Secrets ein Secret „SEC_UA“ mit Name und E-Mail anlegen (z. B. „EZ-Stock-Tool max@example.com“). Die SEC verlangt diese Kontaktangabe.",
+    });
+  }
   const ua = isSec
-    ? env.SEC_UA || "EZ-Stock-Tool (bitte SEC_UA mit Kontakt-E-Mail setzen)"
+    ? env.SEC_UA
     : t.hostname === "fred.stlouisfed.org"
       ? "EZ-Stock-Tool/1.0"
       : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";

@@ -1304,7 +1304,11 @@ const Engine = (() => {
 
   async function api(url, type = "json") {
     const r = await fetch(apiBase() + "/api?u=" + encodeURIComponent(url));
-    if (!r.ok) throw new Error(`HTTP ${r.status} von ${new URL(url).hostname}`);
+    if (!r.ok) {
+      let msg = `HTTP ${r.status} von ${new URL(url).hostname}`;
+      try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) { /* keine JSON-Fehlermeldung */ }
+      throw new Error(msg);
+    }
     return type === "json" ? r.json() : r.text();
   }
 

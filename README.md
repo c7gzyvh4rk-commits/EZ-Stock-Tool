@@ -20,24 +20,37 @@ Browser dürfen SEC- und Yahoo-Daten nicht direkt abrufen (CORS), und die SEC ve
 
 ## Einrichtung (einmalig, ca. 5 Minuten)
 
-### Variante A: mit `wrangler` (empfohlen)
+> **Immer nötig: das Secret `SEC_UA`.** Die SEC verlangt, dass automatische Abrufe Namen und Kontakt-E-Mail mitsenden, z. B. `EZ-Stock-Tool max@example.com`. Der Wert wird als **Secret** in Cloudflare gespeichert, nicht im Code. So landet die E-Mail nicht im Git-Repo und wird bei Deploys nicht überschrieben. Fehlt das Secret, zeigt die Seite einen entsprechenden Hinweis.
+>
+> Setzen: Cloudflare-Dashboard → **Workers & Pages → ez-stock-tool → Settings → Variables and Secrets → Add** → Typ **Secret**, Name `SEC_UA`, Wert eintragen → **Deploy**.
+
+### Variante A: Cloudflare mit GitHub verbinden (automatisches Deployment, empfohlen)
 
 1. Kostenloses Konto auf <https://dash.cloudflare.com/sign-up> anlegen.
-2. In `wrangler.toml` bei `SEC_UA` deinen Namen und deine E-Mail eintragen, z. B. `"EZ-Stock-Tool max@example.com"`. Das ist eine Vorgabe der SEC.
-3. Deployen:
-   ```bash
-   npx wrangler login
-   ```
-   ```bash
-   npx wrangler deploy
-   ```
-4. Die angezeigte URL (`https://ez-stock-tool.<name>.workers.dev`) öffnen und einen Ticker eingeben.
+2. **Workers & Pages → Create → Import a repository**, dieses GitHub-Repo und den gewünschten Branch auswählen. Build-Befehl leer lassen, Deploy-Befehl `npx wrangler deploy`.
+3. Nach dem ersten Build das Secret `SEC_UA` setzen (siehe oben).
+4. Die URL `https://ez-stock-tool.<konto>.workers.dev` öffnen und einen Ticker eingeben.
 
-### Variante B: nur im Browser (Dashboard)
+Jeder Push auf den Branch löst danach automatisch ein neues Deployment aus.
+
+### Variante B: mit `wrangler` von der Kommandozeile
+
+```bash
+npx wrangler login
+```
+```bash
+npx wrangler deploy
+```
+```bash
+npx wrangler secret put SEC_UA
+```
+Beim letzten Befehl fragt `wrangler` nach dem Wert, z. B. `EZ-Stock-Tool max@example.com`.
+
+### Variante B2: nur im Browser (Dashboard, ohne Git)
 
 1. Im Cloudflare-Dashboard: **Workers & Pages → Create → Worker**, Namen vergeben, „Deploy“.
 2. „Edit code“: den Inhalt von `worker.js` einfügen und speichern.
-3. **Settings → Variables**: `SEC_UA` = `EZ-Stock-Tool deine@email.de` anlegen.
+3. Secret `SEC_UA` setzen (siehe oben).
 4. `public/index.html` lokal im Browser öffnen, über ⚙ die Worker-URL eintragen. Die URL wird im Browser gespeichert.
 
 ### Variante C: ganz ohne Cloudflare (lokal)

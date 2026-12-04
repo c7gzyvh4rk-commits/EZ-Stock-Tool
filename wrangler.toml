@@ -2,6 +2,14 @@ name = "ez-stock-tool"
 main = "worker.js"
 compatibility_date = "2025-01-01"
 
+# Öffentliche Adresse https://ez-stock-tool.<konto>.workers.dev aktiv lassen,
+# keine zusätzlichen Vorschau-URLs je Version.
+workers_dev = true
+preview_urls = false
+
+# Im Dashboard gesetzte Variablen bei Deploys nie überschreiben.
+keep_vars = true
+
 # Die Seite (public/index.html) wird als statisches Asset ausgeliefert,
 # /api wird vom Worker selbst beantwortet.
 [assets]
@@ -9,8 +17,8 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api"]
 
-# Pflicht für SEC-Abfragen: eigener Name + Kontakt-E-Mail.
-# Entweder hier eintragen oder (empfohlen) im Cloudflare-Dashboard
-# unter Settings -> Variables setzen.
-[vars]
-SEC_UA = "EZ-Stock-Tool kontakt@example.com"
+# WICHTIG: SEC_UA (Name + Kontakt-E-Mail, Pflicht der SEC) NICHT hier eintragen,
+# sondern einmalig als Secret setzen – dann landet die E-Mail nicht im Git-Repo:
+#   Dashboard: Workers & Pages -> ez-stock-tool -> Settings -> Variables and Secrets -> Add (Typ: Secret)
+#   oder:      npx wrangler secret put SEC_UA
+# Wert z. B.:  EZ-Stock-Tool vorname.nachname@example.com
