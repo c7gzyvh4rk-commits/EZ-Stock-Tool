@@ -140,3 +140,100 @@ test("Heuristische Split-Erkennung ohne Kursdaten-Splits", () => {
   const sh = r.years.map((y) => y.sharesDil);
   for (let i = 1; i < sh.length; i++) assert.ok(sh[i] / sh[i - 1] < 1.5 && sh[i] / sh[i - 1] > 0.67, `Sprung bei ${r.years[i].end}`);
 });
+
+test("Innerer Wert und relative Bewertung werden getrennt ausgewiesen", () => {
+  for (const t of ["AAPL", "NVDA", "XOM", "JPM", "O", "KO"]) {
+    const v = run(t).val;
+    assert.ok(v.intrinsic && v.relative, t);
+    for (const g of [v.intrinsic, v.relative]) assert.ok(g.low <= g.mid && g.mid <= g.high, t);
+    for (const m of v.methods) assert.ok(["intrinsic", "relative"].includes(m.kind), `${t} ${m.key}`);
+    assert.equal(v.verdict.basis, "intrinsic", t);
+  }
+  // Ford: DCF wegen geschätzter Schulden ≤ 0 -> nur relative Bewertung, Grund wird mitgeliefert
+  const f = run("F").val;
+  assert.equal(f.intrinsic, null);
+  assert.equal(f.verdict.basis, "relative");
+  assert.ok(f.assumptions.dcfDropped <= 0);
+});
+
+test("NVDA: DCF und hist. Multiples widersprechen sich -> kein eindeutiges Urteil", () => {
+  const r = run("NVDA"), v = r.val;
+  assert.ok(r.price > v.intrinsic.high && r.price < v.relative.low);
+  assert.equal(v.verdict.label, "Widersprüchlich");
+  assert.equal(v.verdict.conflict, true);
+  assert.ok(r.rc.risks.some((x) => x.title === "Bewertungsmethoden widersprechen sich"));
+});
+
+test("Reverse-DCF: Vergleich mit dem eigenen Basisszenario, nicht mit Vergangenheitswachstum", () => {
+  const v = run("NVDA").val, imp = v.implied;
+  assert.equal(imp.refType, "model");
+  assert.ok(imp.g0 > v.assumptions.gBase, "eingepreistes Startwachstum über dem Basisszenario");
+  assert.ok(near(imp.ref, Engine.dcfFcf(1, v.assumptions.gBase, 0.025, 0.1).cagr, 1e-12));
+  assert.ok(imp.cagr < imp.g0 && imp.cagr > 0.025, "CAGR eines abklingenden Pfads");
+  assert.ok(near(imp.endVal, run("NVDA").ttm.revenue * imp.mult, 1));
+  assert.equal(imp.bigCo, true);
+  const rc = run("NVDA").rc;
+  assert.ok(!rc.chances.some((x) => x.title === "Niedrige Erwartungen eingepreist"));
+  assert.ok(rc.risks.some((x) => x.title === "Hohe Erwartungen eingepreist"));
+  // Konsistenz: Kurs über dem DCF-Basiswert <=> eingepreistes Wachstum über dem Basisszenario
+  for (const t of ["AAPL", "KO", "XOM"]) {
+    const w = run(t).val;
+    assert.equal(run(t).price > w.intrinsic.mid, w.implied.g0 > w.assumptions.gBase, t);
+  }
+});
+
+test("DCF diskontiert FCFF mit WACC; Diskontsatz-Kappe wird ausgewiesen", () => {
+  const ko = run("KO"), a = ko.val.assumptions;
+  assert.ok(a.wacc && a.wacc.wD > 0 && a.wacc.value < a.re, "WACC unter Eigenkapitalkosten bei Fremdkapital");
+  assert.ok(ko.ttm.fcff > ko.ttm.fcfAdj, "FCFF = FCF + Zinsen nach Steuern");
+  const nv = run("NVDA").val.assumptions;
+  assert.ok(nv.reCapm > nv.rMax && nv.rCapped && nv.re === nv.rMax);
+  // Finanzwerte/REITs: Eigenkapitalebene, kein WACC
+  assert.equal(run("JPM").val.assumptions.wacc, null);
+  assert.equal(run("O").val.assumptions.wacc, null);
+  // Sensitivität: höherer Diskontsatz -> niedrigerer Wert, Bulle > Basis > Bär
+  const s = run("KO").val.sens;
+  assert.equal(s.rows.length, 3);
+  for (let i = 1; i < 3; i++) assert.ok(s.rows[i].vals[1] < s.rows[i - 1].vals[1]);
+  for (const row of s.rows) assert.ok(row.vals[0] < row.vals[1] && row.vals[1] < row.vals[2]);
+  assert.ok(near(s.rows[1].vals[1], run("KO").val.intrinsic.mid, 1e-9));
+});
+
+test("Datenqualität: fehlende Wertpapiere und geschätzte Capex-Jahre werden benannt", () => {
+  const r = run("NVDA");
+  assert.ok(r.ttm.stInvStale && r.ttm.stInvStale.since === "2025-10-26");
+  assert.ok(r.dataIssues.some((s) => s.startsWith("Wertpapiere seit 2025-10-26")));
+  assert.ok(r.dataIssues.some((s) => s.includes("GJ 2016–2021") && s.includes("TTM und übrige Jahre gemeldet")));
+  const nd = r.metrics.quality.find((m) => m.label === "Nettoverschuldung/EBITDA");
+  assert.equal(nd.light, "n");
+  assert.equal(run("AAPL").ttm.stInvStale, undefined);
+});
+
+test("Aktualität: 8-K mit Quartalszahlen nach dem letzten 10-Q wird erkannt", () => {
+  const recent = (rows) => ({ filings: { recent: { form: rows.map((x) => x[0]), filingDate: rows.map((x) => x[1]), reportDate: rows.map((x) => x[2]), items: rows.map((x) => x[3] || "") } } });
+  const s1 = Engine.filingStatus(recent([["8-K", "2026-11-19", "2026-11-19", "2.02,9.01"], ["10-Q", "2026-08-27", "2026-07-26"]]), "2026-07-26");
+  assert.equal(s1.pendingEarnings, true);
+  assert.equal(s1.staleCache, false);
+  const s2 = Engine.filingStatus(recent([["10-Q", "2026-11-20", "2026-10-25"], ["8-K", "2026-11-19", "2026-11-19", "2.02"]]), "2026-07-26");
+  assert.equal(s2.staleCache, true);
+  assert.equal(s2.pendingEarnings, false);
+  const s3 = Engine.filingStatus(recent([["8-K", "2026-09-02", "2026-09-02", "5.02"], ["10-Q", "2026-08-27", "2026-07-26"]]), "2026-07-26");
+  assert.ok(!s3.pendingEarnings && !s3.staleCache);
+  assert.equal(Engine.filingStatus({ name: "x" }, "2026-07-26"), null);
+  // Integration: Warnung landet in den Datenqualitäts-Hinweisen
+  const f = fx("NVDA");
+  const r = Engine.analyze({ ticker: "NVDA", facts: f.facts, submissions: { ...f.submissions, ...recent([["8-K", "2026-11-19", "2026-11-19", "2.02"], ["10-Q", "2026-08-27", "2026-07-26"]]) }, prices: Engine.parseYahoo(f.yahoo), bench, rf });
+  assert.ok(r.filings.pendingEarnings);
+  assert.ok(r.dataIssues.some((s) => s.includes("8-K am 2026-11-19")));
+});
+
+test("Kontextabhängige Ampeln: Piotroski und Rule of 40 bei NVDA nur als Info", () => {
+  const q = run("NVDA").metrics;
+  const pf = q.quality.find((m) => m.label === "Piotroski F-Score");
+  if (pf) assert.equal(pf.light, "n");
+  const r40 = q.growth.find((m) => m.label === "Rule of 40");
+  assert.equal(r40.light, "n");
+  assert.ok(!run("NVDA").rc.risks.some((x) => x.title === "Schwacher Piotroski-Score"));
+  const az = run("AAPL").metrics.quality.find((m) => m.label.startsWith("Altman"));
+  if (az && az.fmt === "gt") assert.equal(az.value, 10);
+});

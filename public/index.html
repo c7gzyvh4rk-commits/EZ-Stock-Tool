@@ -107,6 +107,15 @@ h3 { font-size: 13px; margin: 0 0 8px; font-weight: 650; color: var(--text-secon
 .kv { display: grid; grid-template-columns: auto auto; gap: 2px 14px; font-size: 13.5px; margin-top: 10px; }
 .kv div:nth-child(odd) { color: var(--text-secondary); }
 .kv div:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.vtiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.vtile { background: var(--surface-2); border-radius: 10px; padding: 8px 10px; }
+.vtile.primary { outline: 2px solid var(--series-1); outline-offset: -2px; }
+.vt-h { font-size: 12px; color: var(--text-secondary); }
+.vt-v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.vt-s { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.warnbox { margin-bottom: 14px; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--warning); background: var(--surface-1); font-size: 13.5px; }
+tr.sub td { background: var(--surface-2); }
+td.hl { font-weight: 700; outline: 2px solid var(--series-1); outline-offset: -2px; }
 .implied { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; }
 
 /* Kennzahlen */
@@ -249,7 +258,8 @@ const Engine = (() => {
     liabCur: ["LiabilitiesCurrent"],
     liab: ["Liabilities"],
     cash: ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "Cash", "CashAndDueFromBanks"],
-    stInv: ["MarketableSecuritiesCurrent", "ShortTermInvestments", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"],
+    stInv: ["MarketableSecuritiesCurrent", "ShortTermInvestments", "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+      "DebtSecuritiesAvailableForSaleCurrent", "AvailableForSaleSecuritiesDebtSecurities", "HeldToMaturitySecuritiesCurrent"],
     equity: ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
     equityTotal: ["StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest", "StockholdersEquity"],
     goodwill: ["Goodwill"],
@@ -477,6 +487,12 @@ const Engine = (() => {
     ttm.dps = years.length ? years[years.length - 1].dps : NaN;
     ttm.isTTM = true;
     ttm.balanceDate = balEnd;
+    // Wertpapiere: Tag endet vor dem Bilanzstichtag (z. B. Wechsel auf einen firmeneigenen Tag) -> Nettoverschuldung zu hoch
+    const stLast = maxEnd(I.stInv.map);
+    if (stLast && !isNum(ttm.stInv)) {
+      const gap = days(stLast, balEnd), lv = I.stInv.map.get(stLast).val;
+      if (gap > 200 && gap <= 730 && lv > 0) ttm.stInvStale = { since: stLast, lastVal: lv };
+    }
 
     // Aktuelle Aktienanzahl (Deckblatt, dei)
     let sharesNow = NaN, sharesNowDate = null;
@@ -511,6 +527,9 @@ const Engine = (() => {
     if (!isNum(r.liab) && isNum(r.assets) && isNum(r.equityTotal)) r.liab = r.assets - r.equityTotal;
     const tr = div(r.tax, r.pretax);
     r.taxRate = isNum(tr) && r.pretax > 0 ? clamp(tr, 0, 0.35) : 0.21;
+    // FCFF (vor Zinsen): FCF nach SBC + Zinsen nach Steuern. Bei geschätzten Schulden (Proxy) bleibt es beim FCF nach Zinsen.
+    r.fcff = isNum(r.fcfAdj) ? r.fcfAdj + (r.debtProxy ? 0 : nz(r.interest) * (1 - r.taxRate)) : NaN;
+    r.fcffMargin = div(r.fcff, r.revenue);
     r.nopat = isNum(r.ebit) ? r.ebit * (1 - r.taxRate) : NaN;
     r.investedCap = nz(r.equity) + nz(r.debt) - r.cashAll;
     const icAvg = prev && prev.investedCap > 0 && r.investedCap > 0 ? (prev.investedCap + r.investedCap) / 2 : r.investedCap;
@@ -535,9 +554,9 @@ const Engine = (() => {
   function fillCapex(years, ttm) {
     const ratios = years.filter((y) => isNum(y.capex) && y.revenue > 0).map((y) => y.capex / y.revenue);
     const med = median(ratios);
-    let est = 0;
+    const est = [];
     for (const r of [...years, ttm]) {
-      if (!isNum(r.capex) && isNum(r.ocf) && isNum(med) && r.revenue > 0) { r.capex = med * r.revenue; r.capexEst = true; est++; }
+      if (!isNum(r.capex) && isNum(r.ocf) && isNum(med) && r.revenue > 0) { r.capex = med * r.revenue; r.capexEst = true; est.push(r.isTTM ? "TTM" : r.end.slice(0, 4)); }
     }
     return est;
   }
@@ -738,9 +757,10 @@ const Engine = (() => {
   function valuation(ctx) {
     const { years, ttm, cls, price, shares, rf, mkt } = ctx;
     const type = cls.type;
-    const ERP = 0.05, gT = 0.025;
+    const ERP = 0.05, gT = 0.025, R_MIN = 0.07, R_MAX = 0.14;
     const beta = isNum(mkt.beta) ? mkt.beta : 1;
-    const r = clamp(rf + beta * ERP, 0.07, 0.12);
+    const reCapm = rf + beta * ERP;
+    const re = clamp(reCapm, R_MIN, R_MAX); // Eigenkapitalkosten (CAPM, begrenzt)
     const mcap = price * shares;
     const netDebt = ttm.netDebt;
     const ev = mcap + netDebt;
@@ -749,6 +769,21 @@ const Engine = (() => {
     const add = (m) => { if (m && isNum(m.mid) && m.mid > 0 && isNum(m.low) && isNum(m.high)) { m.low = Math.max(0, m.low); methods.push(m); } };
     const last5 = years.slice(-5), last10 = years.slice(-10);
     const cyc = type === "cyclical" || type === "cyclical_growth";
+    const fin = type === "financial", reit = type === "reit";
+
+    // Abzinsung: Unternehmens-DCFs diskontieren den FCFF (vor Zinsen) mit dem WACC und ziehen danach die Nettoverschuldung ab.
+    // Finanzwerte und REITs werden auf Eigenkapitalebene mit den Eigenkapitalkosten bewertet.
+    const useFcff = !fin && !reit && !ttm.debtProxy;
+    let wacc = null;
+    if (useFcff) {
+      const D = ttm.debtKnown && ttm.debt > 0 ? ttm.debt : 0;
+      const rdRaw = D > 0 && ttm.interest > 0 ? ttm.interest / D : NaN;
+      const rd = clamp(isNum(rdRaw) ? rdRaw : rf + 0.015, rf, rf + 0.04);
+      const wD = mcap > 0 ? D / (D + mcap) : 0;
+      const t = isNum(ttm.taxRate) ? ttm.taxRate : 0.21;
+      wacc = { re, rd, t, wD, value: clamp((1 - wD) * re + wD * rd * (1 - t), 0.06, R_MAX) };
+    }
+    const r = wacc ? wacc.value : re;
 
     // historische Multiples (Kurs am Geschäftsjahresende)
     const hist = years.map((y) => {
@@ -774,13 +809,19 @@ const Engine = (() => {
     const medOm10 = median(last10.map((y) => y.opMargin));
     const medOm5 = median(last5.map((y) => y.opMargin));
     const medNm5 = median(last5.map((y) => y.netMargin));
-    const medFcfM10 = median(last10.map((y) => y.fcfMargin));
-    const medFcfM5 = median(last5.map((y) => y.fcfMargin));
     // Zykliker: Ø-Gewinn 10J (CAPE-Logik). Zyklisches Wachstum: aktueller Umsatz × Median-Marge 5J.
     const epsNorm = type === "cyclical" ? mean(last10.map((y) => y.eps)) : cycG ? (ttm.revenue * medNm5) / shares : ttm.eps;
     const ebitNorm = type === "cyclical" ? medOm10 * normRev : cycG ? ttm.revenue * medOm5 : ttm.ebit;
-    const fcf3 = median(years.slice(-3).map((y) => y.fcfAdj));
-    const fcfNorm = type === "cyclical" ? medFcfM10 * normRev : (isNum(fcf3) ? mean([ttm.fcfAdj, fcf3]) : ttm.fcfAdj);
+    // Cashflow-Basis: FCF nach SBC (Eigenkapital, für die FCF-Rendite) und FCFF (für die DCFs)
+    const normCf = (k, mk) => {
+      const f3 = median(years.slice(-3).map((y) => y[k]));
+      return type === "cyclical" ? median(last10.map((y) => y[mk])) * normRev : (isNum(f3) ? mean([ttm[k], f3]) : ttm[k]);
+    };
+    const fcfNorm = normCf("fcfAdj", "fcfMargin");
+    const cfK = useFcff ? "fcff" : "fcfAdj", cfMK = useFcff ? "fcffMargin" : "fcfMargin";
+    const cfNorm = normCf(cfK, cfMK);
+    const medCfM5 = median(last5.map((y) => y[cfMK]));
+    const cfLabel = useFcff ? "FCFF (vor Zinsen, nach SBC)" : "FCF nach SBC";
 
     // Wachstumsannahmen
     const st = cls.stats;
@@ -797,27 +838,30 @@ const Engine = (() => {
       base: { g: gBase, m: 1 },
       bull: { g: gBase + Math.max(0.02, 0.25 * Math.abs(gBase)), m: 1.1 },
     };
-    const assumptions = { r, rf, beta, ERP, gT, gBase, normRev, epsNorm, ebitNorm, fcfNorm };
+    const assumptions = { r, re, reCapm, rCapped: reCapm < R_MIN || reCapm > R_MAX, rMin: R_MIN, rMax: R_MAX, wacc, useFcff, cfLabel, rf, beta, ERP, gT, gBase, scen, normRev, epsNorm, ebitNorm, fcfNorm, cfNorm };
+    let primaryDcf = null; // (Szenario, Diskontsatz) -> Wert je Aktie, für die Sensitivitätstabelle
 
-    // --- DCF auf (normalisierten) FCF nach SBC
-    if (["quality", "value", "cyclical"].includes(type) && fcfNorm > 0) {
-      const v = (s) => ps(dcfFcf(fcfNorm * s.m, s.g, gT, r).pv - netDebt);
-      add({ key: "dcf", name: cyc ? "DCF (normalisierter FCF nach SBC)" : "DCF (FCF nach SBC)", low: v(scen.bear), mid: v(scen.base), high: v(scen.bull),
-        note: `Start-FCF ${fmtM(fcfNorm)}, Wachstum ${fmtP(gBase)} → ${fmtP(gT)}, Diskontsatz ${fmtP(r)}` });
+    // --- DCF auf (normalisierten) Cashflow
+    if (["quality", "value", "cyclical"].includes(type) && cfNorm > 0) {
+      const v = (s, rr = r) => ps(dcfFcf(cfNorm * s.m, s.g, gT, rr).pv - netDebt);
+      primaryDcf = v;
+      add({ key: "dcf", name: `DCF (${cyc ? "normalisierter " : ""}${cfLabel})`, low: v(scen.bear), mid: v(scen.base), high: v(scen.bull),
+        note: `Start-Cashflow ${fmtM(cfNorm)}, Wachstum ${fmtP(gBase)} → ${fmtP(gT)}, Diskontsatz ${fmtP(r)}${wacc ? " (WACC)" : ""}, abzüglich Nettoverschuldung ${fmtM(netDebt)}` });
     }
     // --- Umsatzbasiertes DCF (Growth, zyklisches Wachstum, unprofitabel)
     if (["growth", "cyclical_growth", "unprofitable"].includes(type) && ttm.revenue > 0) {
-      const m0 = isNum(ttm.fcfMargin) ? ttm.fcfMargin : 0;
+      const m0 = isNum(ttm[cfMK]) ? ttm[cfMK] : 0;
       let mT;
-      if (type === "cyclical_growth") mT = isNum(medFcfM5) ? mean([medFcfM5, Math.max(m0, medFcfM5)]) : m0;
-      else if (type === "growth") mT = Math.max(m0, isNum(medFcfM5) ? medFcfM5 : m0);
+      if (type === "cyclical_growth") mT = isNum(medCfM5) ? mean([medCfM5, Math.max(m0, medCfM5)]) : m0;
+      else if (type === "growth") mT = Math.max(m0, isNum(medCfM5) ? medCfM5 : m0);
       else mT = clamp(isNum(ttm.grossMargin) ? ttm.grossMargin * 0.3 : 0.1, 0.05, 0.25);
       if (type === "cyclical_growth") assumptions.normNote = "Zielmarge = Mittel aus aktueller und 5J-Median-Marge (Zyklus-Normalisierung)";
       const ramp = type === "unprofitable" ? 7 : 5;
-      const v = (s) => ps(dcfRevenue(ttm.revenue, s.g, gT, m0, mT * s.m, r, ramp).pv - netDebt);
-      assumptions.m0 = m0; assumptions.mT = mT;
-      add({ key: "dcfRev", name: "DCF (Umsatzpfad × FCF-Marge nach SBC)", low: v(scen.bear), mid: v(scen.base), high: v(scen.bull),
-        note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, FCF-Marge ${fmtP(m0)} → ${fmtP(mT)}, Diskontsatz ${fmtP(r)}` });
+      const v = (s, rr = r) => ps(dcfRevenue(ttm.revenue, s.g, gT, m0, mT * s.m, rr, ramp).pv - netDebt);
+      primaryDcf = v;
+      assumptions.m0 = m0; assumptions.mT = mT; assumptions.ramp = ramp;
+      add({ key: "dcfRev", name: `DCF (Umsatzpfad × ${useFcff ? "FCFF-Marge" : "FCF-Marge nach SBC"})`, low: v(scen.bear), mid: v(scen.base), high: v(scen.bull),
+        note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, Marge ${fmtP(m0)} → ${fmtP(mT)}, Diskontsatz ${fmtP(r)}${wacc ? " (WACC)" : ""}, abzüglich Nettoverschuldung ${fmtM(netDebt)}` });
     }
     // --- KGV-Historie
     const pe = pct3(H("pe", 0, 150).map((x) => clamp(x, 5, 60)));
@@ -845,7 +889,7 @@ const Engine = (() => {
       add({ key: "evs", name: "Hist. EV/Umsatz", low: v(es[0]), mid: v(es[1]), high: v(es[2]), note: `EV/Umsatz-Quartile ${es.map((x) => x.toFixed(1)).join(" / ")}` });
     }
     // --- Finanzwerte
-    if (type === "financial") {
+    if (fin) {
       const roe5 = median(last5.map((y) => y.roe));
       const bvps = ttm.equity / shares;
       const g = Math.min(0.03, r - 0.02);
@@ -859,14 +903,14 @@ const Engine = (() => {
       assumptions.roe5 = roe5; assumptions.bvps = bvps;
     }
     // --- REITs
-    if (type === "reit") {
+    const ffoG = reit && n >= 6 ? cagr(years[n - 6].ffo / years[n - 6].sharesDil, years[n - 1].ffo / years[n - 1].sharesDil, 5) : NaN;
+    if (reit) {
       const ffoPs = ttm.ffo / shares;
       const pf = pct3(H("pffo", 0, 80));
       if (pf && ffoPs > 0) add({ key: "pffo", name: "Hist. P/FFO × FFO", low: pf[0] * ffoPs, mid: pf[1] * ffoPs, high: pf[2] * ffoPs, note: `P/FFO-Quartile ${pf.map((x) => x.toFixed(1)).join(" / ")}, FFO ≈ Gewinn + Abschreibungen` });
       const dps = isNum(ttm.dividends) && ttm.dividends > 0 ? ttm.dividends / shares : ttm.dps;
       const dy = pct3(H("divYield", 0.005, 0.25));
       if (dy && dps > 0) add({ key: "divy", name: "Hist. Dividendenrendite", low: dps / dy[2], mid: dps / dy[1], high: dps / dy[0], note: `Rendite-Quartile ${dy.map((x) => fmtP(x)).join(" / ")}` });
-      const ffoG = n >= 6 ? cagr(years[n - 6].ffo / years[n - 6].sharesDil, years[n - 1].ffo / years[n - 1].sharesDil, 5) : NaN;
       const g = clamp(isNum(ffoG) ? ffoG : 0.02, 0, 0.04);
       if (dps > 0) {
         const ddm = (gg) => (dps * (1 + gg)) / (r - gg);
@@ -884,37 +928,71 @@ const Engine = (() => {
       reit: { pffo: 0.4, divy: 0.3, ddm: 0.3 },
       unprofitable: { dcfRev: 0.5, evs: 0.5 },
     }[type];
+    // Innerer Wert (diskontierte Cashflows / Renditeanforderung) vs. relative Bewertung (eigene historische Multiples)
+    const INTRINSIC = new Set(["dcf", "dcfRev", "pbJust", "ddm"]);
     let wsum = 0;
-    for (const m of methods) { m.weight = W[m.key] || 0; wsum += m.weight; }
+    for (const m of methods) { m.weight = W[m.key] || 0; m.kind = INTRINSIC.has(m.key) ? "intrinsic" : "relative"; wsum += m.weight; }
     const used = methods.filter((m) => m.weight > 0);
     for (const m of used) m.weight /= wsum;
     methods.splice(0, methods.length, ...used);
-    const agg = (k) => sum(used.map((m) => m.weight * m[k]));
-    const fair = used.length ? { low: agg("low"), mid: agg("mid"), high: agg("high") } : null;
+    const blend = (list) => {
+      const ws = sum(list.map((m) => m.weight));
+      if (!list.length || !(ws > 0)) return null;
+      const a = (k) => sum(list.map((m) => (m.weight / ws) * m[k]));
+      return { low: a("low"), mid: a("mid"), high: a("high"), n: list.length };
+    };
+    const fair = blend(used);
+    const intrinsic = blend(used.filter((m) => m.kind === "intrinsic"));
+    const relative = blend(used.filter((m) => m.kind === "relative"));
 
-    // Reverse-DCF: welches FCF-Wachstum ist eingepreist?
+    // Sensitivität des primären DCF: Diskontsatz ±1 pp × Szenario
+    let sens = null;
+    if (primaryDcf && !used.some((m) => m.key === "dcf" || m.key === "dcfRev")) assumptions.dcfDropped = primaryDcf(scen.base);
+    if (primaryDcf && used.some((m) => m.key === "dcf" || m.key === "dcfRev")) {
+      const rs = [r - 0.01, r, r + 0.01].filter((x) => x - gT > 0.02);
+      sens = { rs, gs: [scen.bear.g, scen.base.g, scen.bull.g], rows: rs.map((rr) => ({ r: rr, vals: [scen.bear, scen.base, scen.bull].map((s) => primaryDcf(s, rr)) })) };
+    }
+
+    // Reverse-DCF: welches Wachstum ist eingepreist? (gleiches Modell wie der innere Wert)
     let implied = null;
-    if (type === "financial") {
+    const pathCagr = (g0) => dcfFcf(1, g0, gT, 0.1).cagr; // CAGR des abklingenden 10J-Pfads (unabhängig vom Zins)
+    if (fin) {
       const ni = mean([ttm.netIncome, mean(years.slice(-3).map((y) => y.netIncome))]);
-      if (ni > 0) { const g = solve((g0) => dcfFcf(ni, g0, gT, r).pv, mcap); if (isNum(g)) implied = { g0: g, cagr: dcfFcf(ni, g, gT, r).cagr, basis: "Gewinn (Ø TTM/3J)" }; }
-    } else if (type === "reit") {
-      if (ttm.ffo > 0) { const g = solve((g0) => dcfFcf(ttm.ffo * 0.8, g0, gT, r).pv, ev); if (isNum(g)) implied = { g0: g, cagr: dcfFcf(ttm.ffo * 0.8, g, gT, r).cagr, basis: "FFO × 0,8 (Instandhaltung)" }; }
+      if (ni > 0) {
+        const g = solve((g0) => dcfFcf(ni, g0, gT, r).pv, mcap);
+        if (isNum(g)) implied = { g0: g, kind: "cf", base0: ni, basis: "Gewinn (Ø TTM/3J), Eigenkapitalkosten" };
+      }
+      // Referenz: das Wachstum, das auch das gerechtfertigte KBV unterstellt (konstant)
+      if (implied) Object.assign(implied, { ref: Math.min(0.03, r - 0.02), refType: "model", refLabel: "Wachstum im KBV-Modell" });
+    } else if (reit) {
+      // FFO × 0,8 ist ein Cashflow nach Zinsen -> gegen den Börsenwert (nicht den EV) lösen
+      if (ttm.ffo > 0) {
+        const g = solve((g0) => dcfFcf(ttm.ffo * 0.8, g0, gT, r).pv, mcap);
+        if (isNum(g)) implied = { g0: g, kind: "cf", base0: ttm.ffo * 0.8, basis: "FFO × 0,8 (nach Instandhaltung), Eigenkapitalkosten" };
+      }
+      if (implied) Object.assign(implied, { ref: ffoG, refType: "hist", refLabel: "FFO/Aktie-Wachstum 5J" });
     } else if (["growth", "cyclical_growth", "unprofitable"].includes(type) && ttm.revenue > 0 && isNum(assumptions.mT)) {
-      const g = solve((g0) => dcfRevenue(ttm.revenue, g0, gT, assumptions.m0, assumptions.mT, r, type === "unprofitable" ? 7 : 5).pv, ev);
-      if (isNum(g)) implied = { g0: g, cagr: dcfRevenue(ttm.revenue, g, gT, assumptions.m0, assumptions.mT, r).cagr, basis: `Umsatz (FCF-Marge → ${fmtP(assumptions.mT)})` };
-    } else if (fcfNorm > 0) {
-      const g = solve((g0) => dcfFcf(fcfNorm, g0, gT, r).pv, ev);
-      if (isNum(g)) implied = { g0: g, cagr: dcfFcf(fcfNorm, g, gT, r).cagr, basis: cyc ? "normalisierter FCF nach SBC" : "FCF nach SBC" };
+      const g = solve((g0) => dcfRevenue(ttm.revenue, g0, gT, assumptions.m0, assumptions.mT, r, assumptions.ramp).pv, ev);
+      if (isNum(g)) implied = { g0: g, kind: "rev", base0: ttm.revenue, margin: assumptions.mT, basis: `Umsatz (Marge → ${fmtP(assumptions.mT)})` };
+    } else if (cfNorm > 0) {
+      const g = solve((g0) => dcfFcf(cfNorm, g0, gT, r).pv, ev);
+      if (isNum(g)) implied = { g0: g, kind: "cf", base0: cfNorm, basis: (cyc ? "normalisierter " : "") + cfLabel };
     }
     if (implied) {
+      implied.cagr = pathCagr(implied.g0);
+      implied.endVal = implied.base0 * (1 + implied.cagr) ** 10;
+      implied.mult = (1 + implied.cagr) ** 10;
+      if (implied.kind === "rev") implied.cfEnd = implied.endVal * implied.margin;
       implied.histRev5 = st.g5; implied.histRev3 = st.g3; implied.histRev10 = g10;
-      implied.ref = type === "growth" || type === "cyclical_growth" ? (isNum(st.g3) ? st.g3 : st.g5) : (isNum(st.g5) ? st.g5 : g10);
+      if (!implied.refType) Object.assign(implied, { ref: pathCagr(gBase), refG0: gBase, refType: "model", refLabel: "DCF-Basisszenario" });
+      // Größen-Check (Basisraten): > 10 % p.a. über 10 Jahre ist für Unternehmen mit > 50 Mrd. $ Umsatz selten
+      implied.bigCo = !fin && !reit && ttm.revenue > 50e9 && implied.cagr > 0.10;
     }
 
-    // Urteil
-    let verdict = null;
-    if (fair && isNum(price)) {
-      const { low, high, mid } = fair;
+    // Urteil: primär nach innerem Wert; widersprechen sich innerer Wert und Multiples, wird das ausgewiesen
+    const band = (rg) => {
+      if (!rg || !isNum(price)) return null;
+      const { low, high, mid } = rg;
       let code, label;
       if (price <= low * 0.85) { code = 2; label = "Deutlich günstig"; }
       else if (price < low) { code = 1; label = "Günstig"; }
@@ -922,11 +1000,26 @@ const Engine = (() => {
       else if (price <= high * 1.15) { code = -1; label = "Teuer"; }
       else { code = -2; label = "Deutlich teuer"; }
       const pos = high > low ? (price - low) / (high - low) : NaN;
+      return { code, label, pos, upside: mid / price - 1 };
+    };
+    let verdict = null;
+    const vI = band(intrinsic), vR = band(relative);
+    const prim = vI || vR;
+    if (prim) {
+      const rg = vI ? intrinsic : relative;
+      const conflict = !!(vI && vR && ((vI.code >= 1 && vR.code <= -1) || (vI.code <= -1 && vR.code >= 1)));
       let sub = "";
-      if (code === 0) sub = pos < 0.33 ? "im unteren Drittel der fairen Spanne" : pos > 0.67 ? "im oberen Drittel der fairen Spanne" : "in der Mitte der fairen Spanne";
-      verdict = { code, label, sub, upside: mid / price - 1, mos: 1 - price / mid };
+      if (conflict) sub = vI.code < 0 ? "Innerer Wert (DCF): teuer – eigene Bewertungshistorie: günstig." : "Innerer Wert: günstig – eigene Bewertungshistorie: teuer.";
+      else {
+        if (prim.code === 0) sub = prim.pos < 0.33 ? "im unteren Drittel der fairen Spanne" : prim.pos > 0.67 ? "im oberen Drittel der fairen Spanne" : "in der Mitte der fairen Spanne";
+        if (vI && vR) sub += (sub ? "; " : "") + "hist. Multiples: " + vR.label.toLowerCase();
+        else if (!vI) sub += (sub ? "; " : "") + "nur relative Bewertung verfügbar";
+      }
+      verdict = { code: conflict ? 0 : prim.code, label: conflict ? "Widersprüchlich" : prim.label, conflict, basis: vI ? "intrinsic" : "relative", sub,
+        upside: rg.mid / price - 1, mos: 1 - price / rg.mid, intrinsic: vI, relative: vR };
     }
-    return { methods, fair, verdict, implied, assumptions, hist, mcap, ev, r, netDebt, normRev, epsNorm, ebitNorm, fcfNorm };
+    const divergence = intrinsic && relative ? Math.abs(intrinsic.mid - relative.mid) / mean([intrinsic.mid, relative.mid]) : NaN;
+    return { methods, fair, intrinsic, relative, divergence, verdict, implied, sens, assumptions, hist, mcap, ev, r, re, netDebt, normRev, epsNorm, ebitNorm, fcfNorm, cfNorm };
   }
 
   // ---------------------------------------------------------------- Qualitäts-Scores
@@ -1049,20 +1142,23 @@ const Engine = (() => {
         tip: "EBIT / Umsatz. Die Ampel bewertet die Stabilität der Marge über 10 Jahre (Variationskoeffizient): stabile Margen deuten auf Preissetzungsmacht hin." });
       const nde = ttm.ebitda > 0 ? ttm.netDebt / ttm.ebitda : NaN;
       const [ndG, ndR] = reit ? [5, 7] : [1, 3];
-      M("quality", { label: "Nettoverschuldung/EBITDA", value: ttm.netDebt < 0 ? -1 : nde, fmt: ttm.netDebt < 0 ? "netcash" : "x", light: ttm.netDebt < 0 ? "g" : light(nde, (v) => v < ndG, (v) => v > ndR),
-        sub: ttm.debtProxy ? "Schulden geschätzt" : "",
-        tip: `(Finanzschulden − Cash) / EBITDA. < ${ndG}x komfortabel, > ${ndR}x erhöhtes Risiko in Krisen${reit ? " (REIT-typische Schwellen)" : ""}. Leasingverbindlichkeiten sind nicht enthalten.` + (ttm.debtProxy ? " Hinweis: Finanzschulden nicht als Standard-Tag gemeldet, langfristige Verbindlichkeiten als (zu hohe) Näherung." : ttm.debtKnown ? "" : " Hinweis: Schulden in den SEC-Daten nicht gefunden.") });
+      M("quality", { label: "Nettoverschuldung/EBITDA", value: ttm.netDebt < 0 ? -1 : nde, fmt: ttm.netDebt < 0 ? "netcash" : "x", light: ttm.netDebt < 0 ? "g" : ttm.stInvStale ? "n" : light(nde, (v) => v < ndG, (v) => v > ndR),
+        sub: ttm.debtProxy ? "Schulden geschätzt" : ttm.stInvStale ? "Wertpapiere fehlen" : "",
+        tip: `(Finanzschulden − Cash) / EBITDA. < ${ndG}x komfortabel, > ${ndR}x erhöhtes Risiko in Krisen${reit ? " (REIT-typische Schwellen)" : ""}. Leasingverbindlichkeiten sind nicht enthalten.` + (ttm.stInvStale ? ` Hinweis: Wertpapiere (zuletzt ${fmtM(ttm.stInvStale.lastVal)} am ${ttm.stInvStale.since}) werden seitdem nicht mehr als Standard-Tag gemeldet und fehlen im Cash – die Nettoverschuldung ist daher eher zu hoch.` : "") + (ttm.debtProxy ? " Hinweis: Finanzschulden nicht als Standard-Tag gemeldet, langfristige Verbindlichkeiten als (zu hohe) Näherung." : ttm.debtKnown ? "" : " Hinweis: Schulden in den SEC-Daten nicht gefunden.") });
       const ic = ttm.interest > 0 ? ttm.ebit / ttm.interest : NaN;
       if (isNum(ic)) M("quality", { label: "Zinsdeckung (EBIT/Zinsen)", value: ic, fmt: "x", light: light(ic, (v) => v > 8, (v) => v < 3), tip: "Wie oft der operative Gewinn die Zinskosten deckt. < 3x gilt als kritisch." });
       const az = altman(last, mcap, sicI.isMfg);
-      if (az) M("quality", { label: az.model, value: az.z, fmt: "n2", light: light(az.z, (v) => v > az.safe, (v) => v < az.distress),
-        tip: `Insolvenz-Frühindikator (Altman 1968/1995). Sicher > ${az.safe}, Gefahrenzone < ${az.distress}. Für asset-light-Firmen mit Rückkäufen (negatives Eigenkapital) oft zu pessimistisch.` });
+      if (az) M("quality", { label: az.model, value: az.z > 10 ? 10 : az.z, fmt: az.z > 10 ? "gt" : "n2", light: light(az.z, (v) => v > az.safe, (v) => v < az.distress), sub: az.z > 10 ? "sehr sicher" : "",
+        tip: `Insolvenz-Frühindikator (Altman 1968/1995). Sicher > ${az.safe}, Gefahrenzone < ${az.distress}. Werte über 10 werden nicht weiter unterschieden: Hier liefert der Score kaum zusätzliche Information. Für asset-light-Firmen mit Rückkäufen (negatives Eigenkapital) oft zu pessimistisch.` });
     }
     const pf = fin ? null : piotroski(last, prev); // Piotroski schließt Finanzwerte aus
+    const pfApplies = !["growth", "cyclical_growth", "unprofitable"].includes(type);
     if (pf && pf.max >= 6) {
       const sc = (pf.score / pf.max) * 9;
-      M("quality", { label: "Piotroski F-Score", value: pf.score, fmt: "score", max: pf.max, light: light(sc, (v) => v >= 7, (v) => v <= 3),
-        tip: "9 Bilanz-Checks zu Profitabilität, Finanzierung und Effizienz (Piotroski 2000): " + pf.tests.map((t) => (t.pass ? "✓ " : "✕ ") + t.name).join(", ") + "." });
+      M("quality", { label: "Piotroski F-Score", value: pf.score, fmt: "score", max: pf.max, light: pfApplies ? light(sc, (v) => v >= 7, (v) => v <= 3) : "n",
+        sub: pfApplies ? "" : "nur Info (Wachstumswert)",
+        tip: "9 Bilanz-Checks zu Profitabilität, Finanzierung und Effizienz (Piotroski 2000): " + pf.tests.map((t) => (t.pass ? "✓ " : "✕ ") + t.name).join(", ") + "." +
+          (pfApplies ? "" : " Der Score wurde für günstige Value-Aktien (hohes Buch-/Marktwert-Verhältnis) entwickelt. Bei schnell wachsenden Unternehmen (Kapitalaufnahme, Bilanzwachstum, sinkende Margen von hohem Niveau) ist ein niedriger Wert kein Qualitätsmangel, daher ohne Ampel.") });
     }
     const acc = last && last.accruals;
     if (!fin) M("quality", { label: "Accruals (Gewinn − CF)/Assets", value: acc, fmt: "%", light: light(acc, (v) => v < 0, (v) => v > 0.06),
@@ -1091,7 +1187,9 @@ const Engine = (() => {
     }
     if (type === "growth" || type === "cyclical_growth" || type === "unprofitable") {
       const r40 = nz(s.g3) + nz(ttm.fcfMargin);
-      M("growth", { label: "Rule of 40", value: r40, fmt: "%", light: light(r40, (v) => v >= 0.4, (v) => v < 0.25), tip: "Umsatzwachstum (3J) + FCF-Marge nach SBC. Heuristik für Wachstumsunternehmen: ≥ 40 % gilt als gesunde Balance aus Wachstum und Profitabilität." });
+      const sw = sicI && sicI.sic >= 7370 && sicI.sic <= 7379;
+      M("growth", { label: "Rule of 40", value: r40, fmt: "%", light: sw ? light(r40, (v) => v >= 0.4, (v) => v < 0.25) : "n", sub: sw ? "" : "nur Info (keine Software)",
+        tip: "Umsatzwachstum (3J) + FCF-Marge nach SBC. Heuristik für Software-/SaaS-Unternehmen: ≥ 40 % gilt als gesunde Balance aus Wachstum und Profitabilität." + (sw ? "" : " Außerhalb von Software (SIC 737x) gibt es dafür keinen belastbaren Maßstab, daher ohne Ampel.") });
     }
 
     // Markt
@@ -1118,14 +1216,27 @@ const Engine = (() => {
     const s = cls.stats;
 
     // Bewertung / Erwartungen
-    if (val.implied && isNum(val.implied.cagr) && isNum(val.implied.ref)) {
-      const gap = val.implied.cagr - val.implied.ref;
-      if (gap > 0.05) r(3, "Hohe Erwartungen eingepreist", `Der Kurs setzt ~${fmtP(val.implied.cagr)} p.a. Wachstum (10J) voraus, historisch waren es ${fmtP(val.implied.ref)}. Enttäuschungen werden teuer.`);
-      else if (gap < -0.03) c(3, "Niedrige Erwartungen eingepreist", `Eingepreist sind nur ~${fmtP(val.implied.cagr)} p.a. Wachstum, historisch waren es ${fmtP(val.implied.ref)}.`);
+    // Reverse-DCF: verglichen mit der Annahme des eigenen Modells (gleicher Horizont), nicht mit Vergangenheitswachstum
+    const im = val.implied;
+    let impDir = 0;
+    if (im && isNum(im.cagr) && isNum(im.ref)) {
+      const gap = im.cagr - im.ref;
+      const refTxt = im.refType === "model" ? `das ${im.refLabel} unterstellt ~${fmtP(im.ref)}` : `${im.refLabel}: ${fmtP(im.ref)}`;
+      if (gap > 0.03) { impDir = -1; r(3, "Hohe Erwartungen eingepreist", `Der Kurs setzt ~${fmtP(im.cagr)} p.a. Wachstum über 10 Jahre voraus (Start ${fmtP(im.g0)}, abklingend), ${refTxt}. Enttäuschungen werden teuer.`); }
+      else if (gap < -0.03) { impDir = 1; c(3, "Niedrige Erwartungen eingepreist", `Eingepreist sind nur ~${fmtP(im.cagr)} p.a. über 10 Jahre (Start ${fmtP(im.g0)}), ${refTxt}.`); }
     }
-    if (val.verdict) {
-      if (val.verdict.code >= 1) c(3, "Kurs unter fairer Spanne", `Mittlerer fairer Wert ${fmtUsd(val.fair.mid)} → ${fmtP(val.verdict.upside)} Potenzial (Methodenmix).`);
-      if (val.verdict.code <= -1) r(3, "Kurs über fairer Spanne", `Mittlerer fairer Wert ${fmtUsd(val.fair.mid)} → ${fmtP(val.verdict.upside)} bis dorthin.`);
+    if (im && im.bigCo) {
+      const what = im.kind === "rev" ? `Umsatz von ${fmtM(im.base0)} auf ≈ ${fmtM(im.endVal)}` : `freier Cashflow von ${fmtM(im.base0)} auf ≈ ${fmtM(im.endVal)}`;
+      r(2, "Anspruchsvoll für diese Unternehmensgröße", `Eingepreist: ${what} in 10 Jahren (${nf(1).format(im.mult)}×) bei bereits ${fmtM(ttm.revenue)} Umsatz. Über 10 % p.a. über ein Jahrzehnt haben nur wenige Unternehmen dieser Größe geschafft (Basisraten, Mauboussin & Callahan 2016).`);
+    }
+    const vd = val.verdict;
+    if (vd) {
+      const rg = vd.basis === "intrinsic" ? val.intrinsic : val.relative;
+      const what = vd.basis === "intrinsic" ? "Innerer Wert" : "Wert nach hist. Multiples";
+      const dup = vd.basis === "intrinsic" && im && im.refType === "model"; // gleiche Aussage wie der Reverse-DCF
+      if (vd.conflict) r(2, "Bewertungsmethoden widersprechen sich", `Innerer Wert (DCF) ${fmtUsd(val.intrinsic.mid)}, eigene historische Multiples ${fmtUsd(val.relative.mid)}. Die Multiples setzen voraus, dass die frühere Bewertungsprämie weiter gerechtfertigt ist.`);
+      else if (vd.code >= 1 && !(dup && impDir === 1)) c(3, "Kurs unter fairer Spanne", `${what} ${fmtUsd(rg.mid)} → ${fmtP(vd.upside)} Potenzial.`);
+      else if (vd.code <= -1 && !(dup && impDir === -1)) r(3, "Kurs über fairer Spanne", `${what} ${fmtUsd(rg.mid)} → ${fmtP(vd.upside)} bis dorthin.`);
     }
     const peNow = ttm.netIncome > 0 ? val.mcap / ttm.netIncome : NaN;
     const pePct = pctRank(val.hist.slice(-10).map((h) => h.pe), peNow);
@@ -1141,7 +1252,7 @@ const Engine = (() => {
     // Bilanz
     if (!fin) {
       const nde = ttm.ebitda > 0 ? ttm.netDebt / ttm.ebitda : NaN;
-      if (nde > (type === "reit" ? 7 : 3)) r(3, "Hohe Verschuldung", `Nettoverschuldung = ${nde.toFixed(1)}x EBITDA${ttm.debtProxy ? " (Schulden geschätzt)" : ""}.`);
+      if (nde > (type === "reit" ? 7 : 3)) r(3, "Hohe Verschuldung", `Nettoverschuldung = ${nde.toFixed(1)}x EBITDA${ttm.debtProxy ? " (Schulden geschätzt)" : ttm.stInvStale ? " (Wertpapiere evtl. nicht erfasst)" : ""}.`);
       else if (ttm.netDebt < 0 && ttm.debtKnown && val.mcap > 0 && -ttm.netDebt / val.mcap > 0.05) c(2, "Netto-Cash-Position", `${fmtM(-ttm.netDebt)} Nettoliquidität (${fmtP(-ttm.netDebt / val.mcap)} des Börsenwerts).`);
       const az = altman(last, val.mcap, ctx.sicI.isMfg);
       if (az && az.z < az.distress) r(3, "Altman-Z in der Gefahrenzone", `${az.z.toFixed(2)} (< ${az.distress}). Prüfen, ob negatives Eigenkapital durch Rückkäufe oder echte Schwäche vorliegt.`);
@@ -1152,7 +1263,7 @@ const Engine = (() => {
     }
     // Qualität
     const pf = fin ? null : piotroski(last, prev);
-    if (pf && pf.max >= 6) {
+    if (pf && pf.max >= 6 && !["growth", "cyclical_growth", "unprofitable"].includes(type)) {
       if (pf.score / pf.max <= 0.34) r(2, "Schwacher Piotroski-Score", `${pf.score}/${pf.max} Punkte: sich verschlechternde Fundamentaldaten.`);
       if (pf.score / pf.max >= 0.78) c(2, "Starker Piotroski-Score", `${pf.score}/${pf.max} Punkte: sich verbessernde Fundamentaldaten.`);
     }
@@ -1214,6 +1325,32 @@ const Engine = (() => {
   function fmtUsd(v) { return isNum(v) ? "$" + nf(v >= 1000 ? 0 : 2).format(v) : "–"; }
 
   // ---------------------------------------------------------------- Gesamtanalyse
+  // Aktualität: Liegen neuere Berichte vor, als die XBRL-Daten enthalten?
+  function filingStatus(submissions, dataEnd) {
+    const rc = submissions && submissions.filings && submissions.filings.recent;
+    if (!rc || !Array.isArray(rc.form) || !dataEnd) return null;
+    let periodic = null;
+    for (let i = 0; i < rc.form.length; i++) {
+      if (!["10-Q", "10-K"].includes(rc.form[i])) continue;
+      if (!periodic || rc.filingDate[i] > periodic.filingDate) periodic = { form: rc.form[i], filingDate: rc.filingDate[i], reportDate: rc.reportDate ? rc.reportDate[i] : "" };
+    }
+    let earnings = null;
+    for (let i = 0; i < rc.form.length; i++) {
+      if (rc.form[i] !== "8-K" || !String((rc.items && rc.items[i]) || "").split(",").map((x) => x.trim()).includes("2.02")) continue;
+      if (!earnings || rc.filingDate[i] > earnings.filingDate) earnings = { filingDate: rc.filingDate[i] };
+    }
+    const out = { periodic, earnings, staleCache: false, pendingEarnings: false };
+    if (periodic && periodic.reportDate && days(dataEnd, periodic.reportDate) > 20) out.staleCache = true;
+    if (earnings && (!periodic || earnings.filingDate > periodic.filingDate) && days(dataEnd, earnings.filingDate) > 20) out.pendingEarnings = true;
+    return out;
+  }
+  const yearSpan = (list) => {
+    const ys = list.filter((x) => /^\d{4}$/.test(x)).map(Number).sort((a, b) => a - b);
+    const contiguous = ys.length > 1 && ys.every((y, i) => !i || y === ys[i - 1] + 1);
+    const txt = contiguous ? `${ys[0]}–${ys[ys.length - 1]}` : ys.join(", ");
+    return list.includes("TTM") ? (txt ? txt + " und TTM" : "TTM") : txt;
+  };
+
   function analyze({ ticker, facts, submissions, prices, bench, rf }) {
     const splits = prices && prices.splitsKnown ? prices.splits : null;
     const fund = buildFundamentals(facts, splits);
@@ -1223,7 +1360,7 @@ const Engine = (() => {
     for (const y of years) { derive(y, prev); prev = y; }
     derive(ttm, years[years.length - 1]);
     const capexEst = fillCapex(years, ttm);
-    if (capexEst) { prev = null; for (const y of years) { derive(y, prev); prev = y; } derive(ttm, years[years.length - 1]); }
+    if (capexEst.length) { prev = null; for (const y of years) { derive(y, prev); prev = y; } derive(ttm, years[years.length - 1]); }
     for (const y of years) y.priceFY = priceAt(prices, y.end);
 
     const sicI = sicInfo(submissions && submissions.sic);
@@ -1241,7 +1378,11 @@ const Engine = (() => {
     // Datenqualität
     const issues = [];
     if (years.length < 6) issues.push(`nur ${years.length} Geschäftsjahre in den SEC-Daten`);
-    if (capexEst) issues.push(`Capex in ${capexEst} Perioden geschätzt (firmeneigene XBRL-Tags)`);
+    if (capexEst.length) issues.push(`Capex für ${capexEst.includes("TTM") ? "" : "GJ "}${yearSpan(capexEst)} aus der mittleren Capex-Quote geschätzt (firmeneigene XBRL-Tags)${capexEst.includes("TTM") ? "" : "; TTM und übrige Jahre gemeldet"}`);
+    if (ttm.stInvStale) issues.push(`Wertpapiere seit ${ttm.stInvStale.since} nicht mehr als Standard-Tag gemeldet (zuletzt ${fmtM(ttm.stInvStale.lastVal)}) – Nettoverschuldung vermutlich zu hoch`);
+    const filings = filingStatus(submissions, ttm.end);
+    if (filings && filings.staleCache) issues.push(`SEC-Daten enden ${ttm.end}, es liegt aber bereits ein ${filings.periodic.form} für ${filings.periodic.reportDate} vor (veralteter Cache?)`);
+    if (filings && filings.pendingEarnings) issues.push(`neue Quartalszahlen per 8-K am ${filings.earnings.filingDate} veröffentlicht – erst mit dem nächsten 10-Q/10-K in den XBRL-Daten`);
     if (!ttm.debtKnown && !sicI.isFin) issues.push(ttm.debtProxy ? "Finanzschulden nicht als Standard-Tag gemeldet – langfristige Verbindlichkeiten als konservative Näherung" : "Finanzschulden nicht gefunden");
     if (!prices) issues.push("keine Kursdaten");
     else if (!prices.splitsKnown) issues.push("Split-Historie heuristisch ermittelt");
@@ -1250,20 +1391,22 @@ const Engine = (() => {
     if (!isNum(ttm.revenue)) issues.push("Umsatz nicht gefunden");
     if (val.methods.length < 2) issues.push("nur wenige Bewertungsmethoden anwendbar");
     const spread = val.methods.length >= 2 ? stdev(val.methods.filter((m) => m.weight > 0).map((m) => m.mid)) / mean(val.methods.filter((m) => m.weight > 0).map((m) => m.mid)) : NaN;
-    let conf = 3 - Math.min(2, issues.length * 0.5) - (spread > 0.5 ? 1 : spread > 0.3 ? 0.5 : 0) - (cls.type === "unprofitable" ? 1 : 0) - (ttm.debtProxy ? 1 : 0);
+    const dv = val.divergence;
+    const methodPenalty = Math.max(spread > 0.5 ? 1 : spread > 0.3 ? 0.5 : 0, dv > 0.5 ? 1 : dv > 0.3 ? 0.5 : 0);
+    let conf = 3 - Math.min(2, issues.length * 0.5) - methodPenalty - (cls.type === "unprofitable" ? 1 : 0) - (ttm.debtProxy ? 1 : 0) - (ttm.stInvStale ? 0.5 : 0) - (val.intrinsic ? 0 : 0.5);
     const confidence = conf >= 2.5 ? "hoch" : conf >= 1.5 ? "mittel" : "niedrig";
 
     return {
       ticker, name: (submissions && submissions.name) || facts.entityName, sic: sicI.sic, sicDesc: submissions && submissions.sicDescription,
       exchange: submissions && submissions.exchanges && submissions.exchanges[0], fiscalYearEnd: submissions && submissions.fiscalYearEnd,
       price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, shares, sharesDate: fund.sharesNowDate,
-      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, confidence, spread, prices,
+      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, confidence, spread, prices, filings,
       tagsUsed: fund.tagsUsed,
     };
   }
 
   return {
-    analyze, buildFundamentals, derive, classify, valuation, metrics, piotroski, altman, dcfFcf, dcfRevenue, solve, parseYahoo, parseStooq, parseFred,
+    analyze, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, solve, parseYahoo, parseStooq, parseFred,
     marketStats, ttmOf, flowSeries, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
 })();
@@ -1418,6 +1561,7 @@ const Engine = (() => {
       case "%": return fmtP(v);
       case "%s": return (v > 0 ? "+" : "") + fmtP(v);
       case "n2": return nf(2).format(v);
+      case "gt": return "> " + nf(0).format(v);
       case "score": return `${v}/${m.max}`;
       default: return String(v);
     }
@@ -1450,20 +1594,26 @@ const Engine = (() => {
   function priceChart(el, res) {
     const m = res.prices.monthly.slice(-121); if (m.length < 3) { el.innerHTML = '<p class="muted small">Keine Kurshistorie.</p>'; return; }
     const W = 760, Hh = 260, P = { l: 52, r: 96, t: 12, b: 26 };
-    const f = res.val.fair;
-    const vals = m.map((b) => b.close).concat(f ? [f.low, f.high] : []);
+    const f = res.val.intrinsic || res.val.fair, rel = res.val.intrinsic ? res.val.relative : null;
+    const vals = m.map((b) => b.close).concat(f ? [f.low, f.high] : [], rel ? [rel.mid] : []);
     let lo = Math.min(...vals), hi = Math.max(...vals);
     const pad = (hi - lo) * 0.06; lo = Math.max(0, lo - pad); hi += pad;
     const x = (i) => P.l + (i / (m.length - 1)) * (W - P.l - P.r);
     const y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (Hh - P.t - P.b);
     const ticks = niceTicks(lo, hi);
-    let s = `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Kursverlauf 10 Jahre mit fairer Wertspanne">`;
+    let s = `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Kursverlauf 10 Jahre mit Spanne des inneren Werts und Mittelwert der historischen Multiples">`;
     for (const t of ticks) s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(t)}" y2="${y(t)}" stroke="${css("--grid")}" stroke-width="1"/><text x="${P.l - 6}" y="${y(t) + 4}" text-anchor="end">${fmtUsd(t)}</text>`;
     if (f) {
       s += `<rect x="${P.l}" width="${W - P.l - P.r}" y="${y(f.high)}" height="${Math.max(1, y(f.low) - y(f.high))}" fill="${css("--band")}"/>`;
       s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(f.mid)}" y2="${y(f.mid)}" stroke="${css("--series-1")}" stroke-dasharray="4 4" stroke-width="1.5"/>`;
-      s += `<text class="lbl" x="${W - P.r + 6}" y="${y(f.mid) + 4}">fair ${fmtUsd(f.mid)}</text>`;
-      s += `<text x="${W - P.r + 6}" y="${y(f.high) + 4}">${fmtUsd(f.high)}</text><text x="${W - P.r + 6}" y="${y(f.low) + 4}">${fmtUsd(f.low)}</text>`;
+      s += `<text class="lbl" x="${W - P.r + 6}" y="${y(f.mid) + 4}">${res.val.intrinsic ? "innerer W." : "fair"} ${fmtUsd(f.mid)}</text>`;
+      if (Math.abs(y(f.high) - y(f.mid)) > 13) s += `<text x="${W - P.r + 6}" y="${y(f.high) + 4}">${fmtUsd(f.high)}</text>`;
+      if (Math.abs(y(f.low) - y(f.mid)) > 13) s += `<text x="${W - P.r + 6}" y="${y(f.low) + 4}">${fmtUsd(f.low)}</text>`;
+    }
+    if (rel) {
+      s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(rel.mid)}" y2="${y(rel.mid)}" stroke="${css("--series-2")}" stroke-dasharray="2 4" stroke-width="1.5"/>`;
+      let ly = y(rel.mid) + 4; for (const v of [f.mid, f.high, f.low]) if (Math.abs(ly - (y(v) + 4)) < 13) ly = y(v) + 4 + (ly >= y(v) + 4 ? 13 : -13);
+      s += `<text x="${W - P.r + 6}" y="${ly}" fill="${css("--series-2")}">hist. ${fmtUsd(rel.mid)}</text>`;
     }
     let yrPrev = null;
     m.forEach((b, i) => { const yr = new Date(b.t).getUTCFullYear(); if (yr !== yrPrev && new Date(b.t).getUTCMonth() === 0 && yr % 2 === 0) s += `<text x="${x(i)}" y="${Hh - 8}" text-anchor="middle">${yr}</text>`; yrPrev = yr; });
@@ -1564,20 +1714,34 @@ const Engine = (() => {
   // ---------- Hauptdarstellung
   function render(res) {
     const v = res.val, f = v.fair, vd = v.verdict;
-    const vColor = !vd ? "--neutral-mid" : vd.code >= 1 ? "--good" : vd.code === 0 ? "--warning" : "--critical";
-    const vIcon = !vd ? "?" : vd.code >= 1 ? "↓" : vd.code === 0 ? "=" : "↑";
+    const vColor = !vd || vd.conflict ? "--neutral-mid" : vd.code >= 1 ? "--good" : vd.code === 0 ? "--warning" : "--critical";
+    const vIcon = !vd ? "?" : vd.conflict ? "≠" : vd.code >= 1 ? "↓" : vd.code === 0 ? "=" : "↑";
+    const vIconFg = !vd || vd.conflict ? "var(--text-primary)" : "#fff";
     const ttmLabel = res.ttm.end ? `TTM bis ${res.ttm.end}` : "";
     const imp = v.implied;
     let impText = "";
     if (imp && isNum(imp.cagr)) {
-      const ref = imp.ref;
-      impText = `<div class="implied"><b>Reverse-DCF:</b> Der aktuelle Kurs impliziert ca. <b>${fmtP(imp.cagr)} Wachstum p.a.</b> über 10 Jahre (Basis: ${esc(imp.basis)}, danach ${fmtP(v.assumptions.gT)}).
-        ${isNum(ref) ? `Zum Vergleich: Umsatzwachstum historisch ${fmtP(ref)} p.a. → ${imp.cagr > ref + 0.03 ? "<b>der Markt erwartet mehr als die Vergangenheit lieferte.</b>" : imp.cagr < ref - 0.03 ? "<b>der Markt erwartet weniger als die Vergangenheit lieferte.</b>" : "Erwartung im Rahmen der Historie."}` : ""}</div>`;
+      const gTxt = fmtP(v.assumptions.gT);
+      const endTxt = imp.kind === "rev"
+        ? `Das entspräche einem Umsatz von ≈ <b>${fmtM(imp.endVal)}</b> in Jahr 10 (${nf(1).format(imp.mult)}× heute) und rund ${fmtM(imp.cfEnd)} freiem Cashflow pro Jahr.`
+        : `Der Cashflow müsste von ${fmtM(imp.base0)} auf ≈ <b>${fmtM(imp.endVal)}</b> in Jahr 10 steigen (${nf(1).format(imp.mult)}×).`;
+      let cmp = "";
+      if (isNum(imp.ref)) {
+        const d = imp.cagr - imp.ref;
+        const verdictTxt = d > 0.03 ? "<b>der Markt erwartet mehr.</b>" : d < -0.03 ? "<b>der Markt erwartet weniger.</b>" : "Erwartung im Rahmen.";
+        cmp = imp.refType === "model"
+          ? ` Zum Vergleich: Das ${esc(imp.refLabel)} unterstellt ${isNum(imp.refG0) ? fmtP(imp.refG0) + " Start, " : ""}≈ ${fmtP(imp.ref)} p.a. → ${verdictTxt}`
+          : ` Zum Vergleich: ${esc(imp.refLabel)} ${fmtP(imp.ref)} p.a. → ${verdictTxt}`;
+      }
+      const big = imp.bigCo ? `<div style="margin-top:6px">${dot("y")} Für ein Unternehmen mit bereits ${fmtM(res.ttm.revenue)} Umsatz ist das anspruchsvoll: Mehr als 10 % p.a. über ein Jahrzehnt haben historisch nur wenige Unternehmen dieser Größe erreicht (Basisraten, Mauboussin &amp; Callahan 2016).</div>` : "";
+      const hist = [["3J", imp.histRev3], ["5J", imp.histRev5], ["10J", imp.histRev10]].filter(([, x]) => isNum(x)).map(([k, x]) => `${k} ${fmtP(x)}`).join(", ");
+      impText = `<div class="implied"><b>Reverse-DCF:</b> Der aktuelle Kurs impliziert ca. <b>${fmtP(imp.g0)} Startwachstum</b>, abklingend auf ${gTxt} (≈ <b>${fmtP(imp.cagr)} p.a.</b> über 10 Jahre; Basis: ${esc(imp.basis)}). ${endTxt}${cmp}${big}
+        ${hist ? `<div class="small muted" style="margin-top:6px">Historisches Umsatzwachstum (nur zur Info, kein Maßstab für die nächsten 10 Jahre): ${hist}.</div>` : ""}</div>`;
     }
 
     const typeNote = {
-      quality: "Bewertet über DCF auf FCF nach SBC sowie eigene historische Multiples.",
-      value: "Bewertet über DCF auf geglätteten FCF und eigene historische Multiples.",
+      quality: "Bewertet über ein DCF auf den Cashflow nach SBC (vor Zinsen, mit WACC) sowie eigene historische Multiples.",
+      value: "Bewertet über ein DCF auf geglätteten Cashflow nach SBC (vor Zinsen, mit WACC) und eigene historische Multiples.",
       growth: "Bewertet über ein Umsatz-DCF mit auslaufendem Wachstum und historische Multiples.",
       cyclical_growth: "Wachstum mit Zyklik: Umsatz-DCF mit normalisierter Zielmarge statt Spitzenmarge.",
       cyclical: "Bewertet auf Basis normalisierter (Durchschnitts-)Margen und -Gewinne, nicht der aktuellen Zyklusphase.",
@@ -1586,7 +1750,19 @@ const Engine = (() => {
       unprofitable: "Bewertung stark annahmegetrieben (Umsatz-Multiples und Margen-Szenario).",
     }[res.cls.type];
 
-    const methodsRows = v.methods.map((m) => `<tr><td>${esc(m.name)}</td><td>${m.weight ? Math.round(m.weight * 100) + " %" : "–"}</td><td>${fmtUsd(m.low)}</td><td><b>${fmtUsd(m.mid)}</b></td><td>${fmtUsd(m.high)}</td></tr><tr><td colspan="5" class="note">${esc(m.note)}</td></tr>`).join("");
+    const mRow = (m) => `<tr><td>${esc(m.name)}</td><td>${m.weight ? Math.round(m.weight * 100) + " %" : "–"}</td><td>${fmtUsd(m.low)}</td><td><b>${fmtUsd(m.mid)}</b></td><td>${fmtUsd(m.high)}</td></tr><tr><td colspan="5" class="note">${esc(m.note)}</td></tr>`;
+    const gRow = (label, g) => g ? `<tr class="sub"><td><b>${label}</b></td><td></td><td>${fmtUsd(g.low)}</td><td><b>${fmtUsd(g.mid)}</b></td><td>${fmtUsd(g.high)}</td></tr>` : "";
+    const methodsRows = v.methods.filter((m) => m.kind === "intrinsic").map(mRow).join("") + gRow("= Innerer Wert", v.intrinsic)
+      + v.methods.filter((m) => m.kind === "relative").map(mRow).join("") + gRow("= Hist. relative Bewertung", v.relative);
+    const INAME = { dcf: "DCF", dcfRev: "DCF", pbJust: "KBV-Modell", ddm: "Dividendenmodell" };
+    const intrName = [...new Set(v.methods.filter((m) => m.kind === "intrinsic").map((m) => INAME[m.key]))].join(" + ");
+    const tile = (title, g, isPrim, note) => g ? `<div class="vtile${isPrim ? " primary" : ""}"><div class="vt-h">${title}</div><div class="vt-v">${fmtUsd(g.mid)}</div>
+        <div class="vt-s">${fmtUsd(g.low)} – ${fmtUsd(g.high)} · <span style="color:var(${g.mid >= res.price ? "--good-text" : "--critical-text"})">${g.mid >= res.price ? "+" : ""}${fmtP(g.mid / res.price - 1)}</span></div>${note ? `<div class="vt-s">${note}</div>` : ""}</div>`
+      : `<div class="vtile"><div class="vt-h">${title}</div><div class="vt-v">–</div><div class="vt-s">${isNum(v.assumptions.dcfDropped) && title.startsWith("Innerer") ? "DCF ≤ 0: Nettoschulden übersteigen den Barwert" + (res.ttm.debtProxy ? " (Schulden geschätzt)" : "") : "nicht anwendbar"}</div></div>`;
+    const sens = v.sens;
+    const sensTable = sens ? `<h3 style="margin-top:14px">Sensitivität innerer Wert (je Aktie)</h3><div class="tscroll"><table><thead><tr><th>Diskontsatz</th><th>Bär (${fmtP(sens.gs[0])})</th><th>Basis (${fmtP(sens.gs[1])})</th><th>Bulle (${fmtP(sens.gs[2])})</th></tr></thead><tbody>
+        ${sens.rows.map((row) => `<tr><td>${fmtP(row.r)}${Math.abs(row.r - v.r) < 1e-9 ? " (verwendet)" : ""}</td>${row.vals.map((x, i) => `<td class="${Math.abs(row.r - v.r) < 1e-9 && i === 1 ? "hl" : ""}">${x > 0 ? fmtUsd(x) : "&lt; 0"}</td>`).join("")}</tr>`).join("")}
+        </tbody></table></div><p class="small muted">Spalten = Startwachstum je Szenario (Bär/Bulle zusätzlich mit 85 %/110 % des Cashflows bzw. der Zielmarge). Aktueller Kurs: ${fmtUsd(res.price)}.</p>` : "";
 
     const rcList = (arr, kind) => arr.length ? `<ul class="rc">${arr.map((x) => `<li>${dot(kind === "r" ? (x.sev >= 3 ? "r" : "y") : "g")}<div><b>${esc(x.title)}</b><br><span class="muted">${esc(x.text)}</span></div></li>`).join("")}</ul>` : '<p class="muted small">Keine auffälligen Punkte gefunden.</p>';
 
@@ -1598,7 +1774,12 @@ const Engine = (() => {
       </tbody></table></div>`;
 
     const a = v.assumptions;
+    const fr = res.filings;
+    const warn = [];
+    if (fr && fr.pendingEarnings) warn.push(`Am ${esc(fr.earnings.filingDate)} wurden neue Quartalszahlen per 8-K veröffentlicht. Die XBRL-Daten (Stand ${esc(res.ttm.end || "–")}) enthalten sie erst mit dem nächsten 10-Q/10-K. Kennzahlen und Bewertung können daher veraltet sein.`);
+    if (fr && fr.staleCache) warn.push(`Ein ${esc(fr.periodic.form)} für ${esc(fr.periodic.reportDate)} liegt bereits vor, die geladenen Finanzdaten enden aber ${esc(res.ttm.end || "–")}. Vermutlich ein veralteter Cache – später erneut versuchen.`);
     $("#out").innerHTML = `
+    ${warn.length ? `<div class="warnbox" role="status"><b>Aktualität:</b> ${warn.join(" ")}</div>` : ""}
     <section class="card" style="margin-bottom:14px">
       <div class="head">
         <div>
@@ -1622,18 +1803,21 @@ const Engine = (() => {
     <section class="card" style="margin-bottom:14px">
       <div class="verdict">
         <div>
-          <div class="vlabel"><span class="vicon" style="background:var(${vColor})" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}</div>
+          <div class="vlabel"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}</div>
           <div class="vsub">${vd ? esc(vd.sub || "") : "Zu wenige anwendbare Methoden."}</div>
-          ${f ? `<div class="kv">
-            <div>Faire Spanne</div><div>${fmtUsd(f.low)} – ${fmtUsd(f.high)}</div>
-            <div>Fairer Wert (Mitte)</div><div>${fmtUsd(f.mid)}</div>
-            <div>Potenzial bis Mitte</div><div style="color:var(${vd.upside >= 0 ? "--good-text" : "--critical-text"})">${vd.upside >= 0 ? "+" : ""}${fmtP(vd.upside)}</div>
-            <div>Diskontsatz (CAPM)</div><div>${fmtP(a.r)}</div>
+          ${f ? `<div class="vtiles">
+            ${tile(`Innerer Wert${intrName ? " (" + esc(intrName) + ")" : ""}`, v.intrinsic, vd && vd.basis === "intrinsic", "")}
+            ${tile("Hist. Multiples", v.relative, vd && vd.basis === "relative", "")}
+          </div>
+          <div class="kv">
+            <div>Gewichteter Mix</div><div>${fmtUsd(f.mid)}</div>
+            <div>Diskontsatz</div><div>${fmtP(a.r)} ${a.wacc ? "(WACC)" : "(EK-Kosten)"}</div>
+            <div>EK-Kosten (CAPM)</div><div>${fmtP(a.reCapm)}${a.rCapped ? " → " + fmtP(a.re) : ""}</div>
           </div>` : ""}
           <p class="small muted" style="margin:10px 0 0">${esc(typeNote)}</p>
         </div>
         <div>
-          <h2>Kurs (10 Jahre) und faire Spanne</h2>
+          <h2>Kurs (10 Jahre), innerer Wert und hist. Multiples</h2>
           <div class="chart" id="priceChart"></div>
         </div>
       </div>
@@ -1656,8 +1840,12 @@ const Engine = (() => {
       <div class="card">
         <h2>Fair-Value-Methoden</h2>
         ${v.methods.length ? `<div class="tscroll"><table><thead><tr><th>Methode</th><th>Gewicht</th><th>Niedrig</th><th>Mitte</th><th>Hoch</th></tr></thead><tbody>${methodsRows}
-          ${f ? `<tr><td><b>Gewichtet</b></td><td>100 %</td><td><b>${fmtUsd(f.low)}</b></td><td><b>${fmtUsd(f.mid)}</b></td><td><b>${fmtUsd(f.high)}</b></td></tr>` : ""}</tbody></table></div>` : '<p class="muted">Keine Methode anwendbar.</p>'}
-        <p class="small muted">Niedrig/Hoch = pessimistisches/optimistisches Szenario bzw. 25./75. Perzentil der eigenen Bewertungshistorie. Diskontsatz = 10J-Rendite ${fmtP(res.rf)}${res.rfFound ? "" : " (Standardwert)"} + Beta ${isNum(a.beta) ? nf(2).format(a.beta) : "1"} × 5 % Marktrisikoprämie, begrenzt auf 7–12 %; ewiges Wachstum ${fmtP(a.gT)}.${a.normNote ? " " + esc(a.normNote) + "." : ""}</p>
+          ${f ? `<tr><td>Gewichteter Mix (nur Info)</td><td>100 %</td><td>${fmtUsd(f.low)}</td><td>${fmtUsd(f.mid)}</td><td>${fmtUsd(f.high)}</td></tr>` : ""}</tbody></table></div>` : '<p class="muted">Keine Methode anwendbar.</p>'}
+        <p class="small muted">Niedrig/Hoch = pessimistisches/optimistisches Szenario bzw. 25./75. Perzentil der eigenen Bewertungshistorie. Das Urteil stützt sich auf den inneren Wert; die historischen Multiples zeigen, wie der Markt das Unternehmen früher bewertet hat, und setzen voraus, dass diese Bewertungsprämie weiter gerechtfertigt ist.
+          Eigenkapitalkosten = 10J-Rendite ${fmtP(res.rf)}${res.rfFound ? "" : " (Standardwert)"} + Beta ${isNum(a.beta) ? nf(2).format(a.beta) : "1"} × 5 % Marktrisikoprämie = ${fmtP(a.reCapm)}${a.rCapped ? `, begrenzt auf ${fmtP(a.rMin, 0)}–${fmtP(a.rMax, 0)} → ${fmtP(a.re)}` : ""}.
+          ${a.wacc ? `Die DCFs diskontieren den FCFF (Cashflow vor Zinsen, nach SBC) mit dem WACC ${fmtP(a.r)} (Fremdkapitalanteil ${fmtP(a.wacc.wD)}, Zins ${fmtP(a.wacc.rd)} vor Steuern) und ziehen danach die Nettoverschuldung ab.` : "Bewertung auf Eigenkapitalebene mit den Eigenkapitalkosten."}
+          Ewiges Wachstum ${fmtP(a.gT)}.${a.normNote ? " " + esc(a.normNote) + "." : ""}</p>
+        ${sensTable}
       </div>
       <div class="card">
         <h2 id="multTitle">Bewertungshistorie</h2>
