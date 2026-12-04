@@ -1,0 +1,16 @@
+name = "ez-stock-tool"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Die Seite (public/index.html) wird als statisches Asset ausgeliefert,
+# /api wird vom Worker selbst beantwortet.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api"]
+
+# Pflicht für SEC-Abfragen: eigener Name + Kontakt-E-Mail.
+# Entweder hier eintragen oder (empfohlen) im Cloudflare-Dashboard
+# unter Settings -> Variables setzen.
+[vars]
+SEC_UA = "EZ-Stock-Tool kontakt@example.com"

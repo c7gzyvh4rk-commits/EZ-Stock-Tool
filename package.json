@@ -1,0 +1,12 @@
+{
+  "name": "ez-stock-tool",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bewertung von US-Aktien aus kostenlosen Quellen (SEC EDGAR, Yahoo, FRED) – eine HTML-Seite + Cloudflare Worker",
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/dev-server.mjs",
+    "test": "node --test tests/engine.test.mjs",
+    "deploy": "npx wrangler deploy"
+  }
+}
