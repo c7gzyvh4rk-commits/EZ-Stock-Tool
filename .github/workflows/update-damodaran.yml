@@ -1,0 +1,50 @@
+# Aktualisiert monatlich den Damodaran-Snapshot (implizite ERP monatlich, Branchen-Betas jährlich im Januar).
+# Ablauf: Abruf -> Prüfung -> Tests -> Commit. Schlägt etwas fehl, bleibt der letzte gültige Stand erhalten
+# und der Lauf wird rot markiert (GitHub benachrichtigt per E-Mail).
+# Zeitgesteuerte Läufe starten nur auf dem Default-Branch; manuell über "Run workflow" auf jedem Branch.
+name: Damodaran-Daten aktualisieren
+
+on:
+  schedule:
+    - cron: "17 6 4 * *" # am 4. jedes Monats, 06:17 UTC (Damodaran aktualisiert die ERP zum Monatsanfang)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: damodaran-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Snapshot aktualisieren
+        id: upd
+        run: node tools/update-damodaran.mjs
+        continue-on-error: true
+      - name: Tests
+        run: npm test
+      - name: Änderungen committen
+        run: |
+          if git diff --quiet -- public/index.html data/damodaran; then
+            echo "Keine neuen Daten."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/index.html data/damodaran
+            git commit -m "Damodaran-Snapshot aktualisiert ($(date -u +%Y-%m-%d))"
+            git push
+          fi
+      - name: Fehler beim Abruf melden
+        if: steps.upd.outcome == 'failure'
+        run: |
+          echo "::error::Mindestens ein Teil der Damodaran-Daten konnte nicht aktualisiert werden. Der letzte gültige Stand bleibt erhalten; Details im Schritt 'Snapshot aktualisieren'."
+          exit 1
