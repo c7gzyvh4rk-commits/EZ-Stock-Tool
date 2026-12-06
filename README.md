@@ -5,10 +5,11 @@ Bewertet US-Aktien auf **einer HTML-Seite**: Ticker eingeben, fertig. Das Tool h
 | Quelle | Wofür |
 |---|---|
 | **SEC EDGAR** (XBRL Company Facts, Submissions) | 10+ Jahre Fundamentaldaten aus den Pflichtberichten 10-K/10-Q, Branche (SIC-Code) |
-| **Yahoo Finance** Chart-API | Kurs, 15 Jahre Monatskurse, Splits, SPY für das Beta |
-| **FRED** (DGS10) | Rendite 10-jähriger US-Staatsanleihen → Diskontsatz |
+| **Yahoo Finance** Chart-API | Kurs, 15 Jahre Monatskurse, Splits, SPY für das Regressionsbeta (Vergleichswert) |
+| **FRED** (DGS10) | Rendite 10-jähriger US-Staatsanleihen → risikofreier Zins |
+| **Aswath Damodaran** (NYU Stern) | Branchen-Betas, implizite Marktrisikoprämie, Branchenzuordnung – als geprüfter Snapshot in der Seite, monatlich per GitHub Action aktualisiert |
 
-Ergebnis: Einstufung **günstig / fair / teuer / widersprüchlich**. Der innere Wert (DCF) und die historische relative Bewertung werden getrennt ausgewiesen. Dazu kommen ein Reverse-DCF („welches Wachstum ist eingepreist?“), eine Sensitivitätstabelle, evidenzbasierte Kennzahlen mit Ampeln und Quellenangaben sowie die größten Risiken und Chancen.
+Ergebnis: Einstufung **günstig / fair / teuer / widersprüchlich** oder ausdrücklich **nicht (belastbar) bewertbar**. Der innere Wert (DCF) und die historische relative Bewertung werden getrennt ausgewiesen. Dazu kommen ein Reverse-DCF („welches Wachstum ist eingepreist?“), ein Reverse-WACC („welche Kapitalkosten sind eingepreist?“), Sensitivitätstabellen, evidenzbasierte Kennzahlen mit Ampeln und Quellenangaben sowie die größten Risiken und Chancen.
 
 > Keine Anlageberatung. Automatisierte, regelbasierte Auswertung von Rohdaten.
 
@@ -69,12 +70,14 @@ Direktlink auf eine Aktie: `…/#NVDA`.
 
 ## Methodik
 
+Grundsatz: Probleme werden nur über **allgemeine Regeln** gelöst, nie über Sonderfälle je Ticker. Parameter werden nicht auf „plausible“ Kursziele abgestimmt. Lässt sich ein Unternehmen mit den verfügbaren Daten nicht belastbar bewerten, sagt das Tool das ausdrücklich („Nicht bewertbar“ bzw. „Nicht belastbar bewertbar“, Konfidenz niedrig). Die Kennzahlen bleiben trotzdem sichtbar.
+
 ### 1. Typ-Erkennung (bestimmt die Bewertungsmethode)
 
 | Typ | Regel | Bewertung über |
 |---|---|---|
 | **REIT** | SIC 6798 | P/FFO-Historie, Dividendenrendite-Historie, Gordon-Dividendenmodell |
-| **Finanzwert** | SIC 6000–6499, 6700–6799 | gerechtfertigtes KBV (ROE − g)/(r − g), KBV- und KGV-Historie |
+| **Finanzwert (bilanzintensiv)** | Bank, Versicherer, bilanzintensiver Broker/Finanzierer (siehe unten) | gerechtfertigtes KBV (ROE − g)/(r − g), KBV- und KGV-Historie |
 | **Unprofitabel** | TTM-Verlust ohne positiven FCF | Umsatz-DCF mit Zielmarge, EV/Umsatz-Historie |
 | **Zykliker** | zyklische Branche laut SIC und ≥ 1 statistisches Signal, sonst ≥ 2 Signale (Umsatzeinbruch ≥ 10 %, EBIT-Einbruch ≥ 40 %, Margen-Variationskoeffizient > 0,35) | DCF auf **normalisiertem** FCF (Median-Marge 10J), KGV auf Ø-EPS 10J (CAPE-Logik), EV/EBIT auf Median-Marge |
 | **Zyklisches Wachstum** | Zykliker mit Umsatz-CAGR ≥ 12 % über 3 **und** 5 Jahre | Umsatz-DCF mit Zielmarge zwischen aktueller und 5J-Median-Marge, normalisierte Multiples |
@@ -82,17 +85,63 @@ Direktlink auf eine Aktie: `…/#NVDA`.
 | **Qualität** | ROIC (Median 5J) > 15 %, stabile Marge, keine Verlustjahre | DCF auf FCF nach SBC, KGV-, EV/EBIT- und FCF-Rendite-Historie |
 | **Reifer Wert** | Rest | wie Qualität |
 
-### 2. Fair Value
+**Finanzwerte nach Geschäftsmodell.** SIC 6000–6499/6700–6799 oder eine Finanzbranche laut Damodaran-Zuordnung reicht nicht mehr für den Buchwertansatz. Entscheidend sind Bilanzmerkmale:
 
-- **Eigenkapitalkosten (CAPM):** 10J-Rendite (FRED) + Beta (5J, Blume-adjustiert) × 5 % Marktrisikoprämie, begrenzt auf 7–14 %. Der ungekappte CAPM-Wert wird immer mit angezeigt. Ewiges Wachstum 2,5 %.
-- **DCF** über 10 Jahre in drei Szenarien (pessimistisch/Basis/optimistisch). Diskontiert wird der **FCFF**: freier Cashflow nach Abzug der aktienbasierten Vergütung (SBC, verwässert Aktionäre real) plus Zinsen nach Steuern. Abgezinst wird mit dem **WACC** (Marktwert-Gewichte, Fremdkapitalzins = Zinsaufwand/Schulden, begrenzt auf rf … rf + 4 %). Danach wird die Nettoverschuldung abgezogen. So zählen die Schulden nicht doppelt. Ausnahmen: Finanzwerte und REITs werden auf Eigenkapitalebene mit den Eigenkapitalkosten bewertet, ebenso Firmen mit nur geschätzten Schulden.
-- **Sensitivität:** Wert je Aktie bei Diskontsatz −1/0/+1 Prozentpunkt × pessimistischem/Basis-/optimistischem Szenario.
-- **Historische Multiples:** 25./50./75. Perzentil der eigenen Bewertung an den letzten bis zu 10 Geschäftsjahresenden, angewendet auf aktuelle bzw. normalisierte Größen. Sie zeigen, wie der Markt das Unternehmen früher bewertet hat. Ein innerer Wert ist das nicht: Sie setzen voraus, dass die frühere Bewertungsprämie weiter gerechtfertigt ist.
-- **Urteil:** Innerer Wert (DCF, gerechtfertigtes KBV, Dividendenmodell) und relative Bewertung (historische Multiples) werden getrennt berechnet. Das Urteil folgt dem inneren Wert: Kurs unter der Spanne → günstig (≤ 85 % der Untergrenze: deutlich günstig), in der Spanne → fair, darüber → teuer. Zeigen innerer Wert und Multiples in entgegengesetzte Richtungen, lautet das Urteil **widersprüchlich**. Der gewichtete Mix aller Methoden steht nur noch zur Information in der Tabelle.
-- **Reverse-DCF:** löst nach dem Startwachstum auf, das der aktuelle Kurs im selben Modell voraussetzt. Angezeigt werden das Startwachstum, der 10-Jahres-CAGR des abklingenden Pfads und der dafür nötige Umsatz bzw. Cashflow in Jahr 10. Verglichen wird mit dem Basisszenario des eigenen Modells (gleicher Horizont), nicht mit dem Vergangenheitswachstum. Bei mehr als 50 Mrd. $ Umsatz und über 10 % p.a. erscheint ein Hinweis auf Basisraten (Mauboussin & Callahan 2016).
-- **Konfidenz:** sinkt bei Datenlücken, bei großen Abweichungen zwischen innerem Wert und Multiples sowie bei unsicheren Schulden- oder Cash-Angaben.
+| Untertyp | Erkennung | Bewertung |
+|---|---|---|
+| Bank | Branche „Bank…“, Einlagen > 20 % der Verbindlichkeiten oder SIC 6020–6099 | Buchwert/ROE, Eigenkapitalebene |
+| Versicherer | Branche „Insurance…“, Versicherungsreserven > 20 % der Verbindlichkeiten oder SIC 6300–6411 | Buchwert/ROE |
+| Broker/Finanzierer (bilanzintensiv) | Bilanzsumme/Eigenkapital ≥ 3 | Buchwert/ROE |
+| Vermögensverwalter, Broker (kapitalarm), Börsen/Finanzdaten, sonstige Finanzdienstleister | Hebel < 3, keine Einlagen/Reserven; Untertyp über Branche bzw. SIC (6282/6722/6726, 6211, 6200/6231) | wie ein operatives Unternehmen: FCFF-DCF mit WACC, abzüglich Nettoverschuldung, plus Multiples. Je Untertyp ein Hinweis auf typische Verzerrungen (Performance Fees, Kundengelder, Clearing-Sicherheiten) |
 
-### 3. Kennzahlen (Auswahl, mit Evidenz)
+Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 trennt Firmen, deren Bilanz das Geschäft *ist* (Kredite, Wertpapierbestände), von Gebührenmodellen, bei denen die Bilanz nebensächlich ist.
+
+**Weitere Regeln (gelten für alle Typen):**
+
+- **Beteiligungsgewinne:** Wo `EquitySecuritiesFvNi(Unrealized)GainLoss` gemeldet wird und mehr als 5 % des Nettogewinns ausmacht, wird der Gewinn um die Wertänderung nach Steuern (21 %) bereinigt (KGV, EPS, EBIT aus Vorsteuergewinn). Die Bereinigung ist idempotent und wird angezeigt. Das Beteiligungsvermögen selbst wird **nicht** zum DCF-Wert addiert (sonst würde es bei Holdings doppelt zählen). Ist es wesentlich (> 5 % des Börsenwerts), erscheint ein Hinweis.
+- **Beteiligungsholding/Mischkonzern:** Beteiligungen > 25 % der Bilanzsumme (Branche „Diversified“: > 10 %) → **keine belastbare Standardbewertung**. Eine Sum-of-the-Parts-Bewertung wäre nötig; dafür reichen die SEC-Standarddaten nicht.
+- **Finanzierungstochter:** Kundenkredite > 20 % der Bilanzsumme bei einem Nicht-Finanzwert (z. B. Ford Credit) → keine belastbare Standardbewertung, weil Industrie- und Finanzierungsgeschäft in den Konzernzahlen vermischt sind. Beta ohne Neuverschuldung mit Konzernschulden.
+- **Fehlende Aktienanzahl** (z. B. mehrere Aktiengattungen, firmeneigene Tags) → „Nicht bewertbar“.
+- **Negatives Eigenkapital:** KBV/ROE-Methoden entfallen mit Begründung; Hinweis bei Risiken.
+
+### 2. Kapitalkosten
+
+- **Risikofreier Zins:** 10-jährige US-Staatsanleihe (FRED DGS10). Er passt zu Damodarans ERP, die auf dieselbe Laufzeit gerechnet ist. Weicht der aktuelle Zins um mehr als 0,75 Prozentpunkte vom T-Bond-Satz ab, den Damodaran für die ERP verwendet hat, erscheint ein Hinweis.
+- **Marktrisikoprämie (ERP):** Damodarans **implizite ERP** (T12m, monatlich). Sie kann im ⚙-Dialog manuell überschrieben werden; Fallback ist 5 %. Die Quelle wird angezeigt.
+- **Bottom-up-Beta** statt Regressionsbeta: Damodarans unverschuldetes, cash-bereinigtes Branchenbeta (US), neu verschuldet mit βL = βU × (1 + (1 − 25 %) × D/E) **zu Marktwerten**. D umfasst nur zinstragende Finanzschulden ohne operatives Leasing, weil die Miete schon im operativen Cashflow steckt. Bei Branchen mit weniger als 20 Firmen ist der Jahreswert verrauscht. Dort wird Damodarans 5-Jahres-Mittel des unverschuldeten Betas verwendet (Beispiel: „Oil/Gas (Integrated)“ mit 4 Firmen).
+  - Banken, Versicherer und REITs: verschuldetes Branchenbeta ohne Neuverschuldung (Damodaran-Praxis: Schulden sind dort Rohmaterial, nicht Finanzierung).
+  - Finanzierungstochter oder nur geschätzte Schulden: ebenfalls verschuldetes Branchenbeta ohne Neuverschuldung.
+  - Branchenzuordnung: zuerst über den Ticker (Damodarans Firmenliste), dann über eine andere Aktiengattung, sonst über den SIC-Code (häufigste Branche aller US-Firmen mit gleichem 4-, 3- oder 2-stelligem SIC). Die Zuordnung wird angezeigt.
+  - Ohne Branche: Regressionsbeta (5J monatlich, Blume-adjustiert), als Datenproblem markiert.
+  - Regressionsbeta, Branchenbeta, verwendetes Beta und Datenstand werden immer angezeigt.
+- **WACC** mit Marktwert-Gewichten. Fremdkapitalzins = Zinsaufwand/Finanzschulden, begrenzt auf rf … rf + 4 %. Die Grenze fängt Datenrauschen ab (Zinsen und Schulden zu verschiedenen Stichtagen) und kappt nicht das Ergebnis.
+- **Keine Kappung** der Eigenkapitalkosten oder des WACC mehr (früher 7–14 %). Außerhalb von 5–16 % erscheint ein Hinweis.
+
+### 3. DCF mit Reifephase (Terminal-WACC)
+
+- Nur **Wachstumstypen** (Wachstum, zyklisches Wachstum, unprofitabel) gleiten in die Reifephase: Jahre 1–5 mit r, Jahre 6–10 linear auf rT, Endwert mit rT. Reife Typen behalten rT = r. So wird für bereits reife Unternehmen weder ein Rückgang noch ein Anstieg erzwungen.
+- **rT ist ein echter WACC:** rT = (1 − wD) × (rf + βT × ERP) + wD × rd × (1 − 25 %), mit Zielverschuldung = D/E der Branche (Damodaran). βT = 1 als Standard (konfigurierbar), alternativ das langfristige Branchenbeta (βU der Branche, neu verschuldet mit Branchen-D/E). Bei Bewertung auf Eigenkapitalebene ist rT = rf + βT × ERP. Je nach Ausgangslage kann rT unter **oder über** r liegen.
+- **Abzinsung** mit dem kumulierten Produkt der Jahresfaktoren ∏(1 + r_t). Bei konstantem Satz ergibt das exakt die klassische Formel (Regressionstest).
+- **Schutzregel:** Nur der Terminal-Satz muss über dem ewigen Wachstum (2,5 %) liegen. Ist rT ≤ gT, gibt es keinen Endwert und damit **keinen DCF**. Der Satz wird nicht angehoben, und die Begründung steht auf der Seite. Liegt rT weniger als 2 Prozentpunkte über gT, erscheint eine deutliche Sensitivitätswarnung und die Konfidenz sinkt. Für den Satz der expliziten Phase gibt es keine Einschränkung.
+- **Brücke zum Eigenkapital, ohne Doppelzählung:** FCFF (vor Zinsen) mit WACC → minus Nettoverschuldung (Schulden − Cash − Wertpapiere). Cashflow nach Zinsen mit Eigenkapitalkosten (Finanzwerte, REITs, geschätzte Schulden, Finanzierungstochter) → plus Cash und Wertpapiere; die Schulden sind dort über die Zinsen schon berücksichtigt.
+- **Endwert-Anteil** am operativen Wert wird angezeigt. Er kann bei negativen Cashflows in der expliziten Phase über 100 % liegen; bei einem operativen Wert von 0 ist er nicht definiert („–“). Über 80 % erscheint ein Risiko-Hinweis.
+- **Konsistenz g = RONIC × Reinvestitionsquote:** Aus Endwert-Marge und NOPAT-Marge werden die implizite Reinvestitionsquote und der implizite RONIC angezeigt. Ohne Reinvestition unterstellt der Endwert Wachstum „gratis“. Das kann bei Abschreibungen auf erworbene immaterielle Werte oder Working-Capital-Effekten legitim sein, ist aber zu prüfen. Die volle Verknüpfung folgt später.
+
+### 4. Sensitivität, Reverse-DCF, Reverse-WACC
+
+- **Sensitivität A:** r und rT parallel −2 … +2 Prozentpunkte × pessimistisches/Basis-/optimistisches Szenario, dazu eine Zeile „ohne Reifephase (rT = r)“. Zellen mit rT ≤ gT zeigen „n. d.“, knappe Zellen ⚠.
+- **Sensitivität B:** langfristige Marge (bzw. Cashflow-Niveau) × 0,85/1/1,1 × Startwachstum der Szenarien.
+- **Reverse-DCF:** löst mit demselben Modell und **demselben Zinspfad** nach dem Startwachstum auf, das der Kurs voraussetzt. Ist er nicht lösbar, steht das als Text da (kein NaN).
+- **Reverse-WACC:** Welcher *konstante* Kapitalkostensatz rechtfertigt den Kurs bei unverändertem operativem Basisszenario? Verglichen wird mit dem **äquivalenten konstanten Satz** des Modells, also dem konstanten Satz mit demselben Wert wie der Zinspfad. Der Lösungsbereich liegt über gT. Status bei Nichtlösbarkeit: Kurs zu hoch für jeden Satz über gT, Kurs zu niedrig selbst bei 100 %, oder Zielwert ≤ 0. Das ist eine abgeleitete Größe, keine Renditeprognose.
+
+### 5. Urteil und relative Bewertung
+
+- **Innerer Wert** (DCF, gerechtfertigtes KBV, Dividendenmodell) und **relative Bewertung** (eigene historische Multiples: 25./50./75. Perzentil der letzten bis zu 10 Geschäftsjahresenden) werden getrennt berechnet. Das Urteil folgt dem inneren Wert: Kurs unter der Spanne → günstig (≤ 85 % der Untergrenze: deutlich günstig), in der Spanne → fair, darüber → teuer (> 115 % der Obergrenze: deutlich teuer). Die Multiples sind Kontext; sie setzen voraus, dass die frühere Bewertungsprämie weiter gilt.
+- **Strukturbruch:** Liegt der Umsatz heute beim ≥ 3-fachen (oder ≤ einem Drittel) des Medians der Vergleichsjahre oder weicht die operative Marge um mehr als 15 Prozentpunkte vom Median ab, gelten die historischen Multiples als **eingeschränkt vergleichbar**. Sie erzeugen dann kein „Widersprüchlich“ mehr und fließen nicht in die Streuungs-Konfidenz ein. Pauschale Abschläge gibt es nicht. Die Schwellen sind Offenlegungsschwellen: Ab dieser Größenordnung beschreiben die alten Multiples ein anderes Unternehmen.
+- **Widersprüchlich** lautet das Urteil nur, wenn innerer Wert und vergleichbare Multiples in entgegengesetzte Richtungen zeigen.
+- **Konfidenz:** sinkt bei Datenlücken, großer Methodenstreuung, unsicheren Schulden- oder Wertpapierangaben, knappem Abstand rT − gT; bei Blockern (siehe oben) immer „niedrig“.
+
+### 6. Kennzahlen (Auswahl, mit Evidenz)
 
 | Kennzahl | Beleg |
 |---|---|
@@ -113,23 +162,52 @@ Direktlink auf eine Aktie: `…/#NVDA`.
 
 Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat auf der Seite einen Tooltip mit Erklärung und Ampel-Schwellen.
 
-### 4. Datenaufbereitung
+### 7. Datenaufbereitung
 
 - Jahreswerte werden über die **Periodendauer** (340–390 Tage) erkannt, nicht über das unzuverlässige `fy`-Feld der SEC.
 - **TTM** = letztes Geschäftsjahr + laufendes YTD − YTD des Vorjahres.
 - Je Kennzahl gibt es eine Liste von US-GAAP-Tags. Aktuelle Tags haben Vorrang, ältere füllen Lücken. Fehlende Capex werden über die Capex-Quote geschätzt (mit Angabe der betroffenen Jahre), fehlende Schulden-Tags konservativ über langfristige Verbindlichkeiten genähert. Beides wird auf der Seite angezeigt.
-- Meldet ein Unternehmen seine Wertpapiere nicht mehr unter einem Standard-Tag (z. B. NVIDIA seit Ende 2025), fehlen sie im Cash. Die Nettoverschuldung ist dann zu hoch. Das wird erkannt und angezeigt.
+- **Nicht mehr gemeldete Wertpapiere** (Tag endet 200–730 Tage vor dem Bilanzstichtag): Der Basisfall rechnet ohne sie, weil ihr Bestand unbekannt ist. Der letzte bekannte Wert erscheint nur als gekennzeichnetes **Alternativszenario** („falls Bestand unverändert: + x $ je Aktie“), ausdrücklich nicht als Ober- oder Untergrenze. EV-Kennzahlen werden als „eingeschränkt“ markiert, die Konfidenz sinkt.
 - **Aktualität:** Aus den SEC-Submissions wird geprüft, ob nach dem letzten 10-Q/10-K schon neue Quartalszahlen per 8-K (Item 2.02) veröffentlicht wurden oder ob die geladenen XBRL-Daten älter sind als der letzte Bericht. Dann erscheint ein Warnhinweis.
 - Aktiensplits werden je Wert über das Einreichungsdatum und die Split-Historie von Yahoo bereinigt.
+
+## Datenquellen und Aktualisierung
+
+| Daten | Quelle | Rhythmus |
+|---|---|---|
+| Finanzdaten | SEC XBRL Company Facts + Submissions (live über den Worker) | bei jedem Abruf |
+| Kurse | Yahoo Chart-API, Fallback Stooq (live) | bei jedem Abruf |
+| Risikofreier Zins | FRED DGS10, Fallback Yahoo ^TNX (live) | bei jedem Abruf |
+| Branchen-Betas (US) | Damodaran `betas.xls` | jährlich (Januar) |
+| Implizite ERP | Damodaran `ERPbymonth.xlsx` | monatlich |
+| Branchenzuordnung | Damodaran `indname.xlsx` (Ticker, SIC) | jährlich mit den Betas |
+
+Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" type="application/json">` in `public/index.html`. Die Seite bleibt so eine einzige Datei und funktioniert auch per `file://`. Datenstand (Bezugsdatum), Abrufdatum und Originalquelle stehen auf der Seite. Ist die ERP älter als 45 Tage oder sind die Betas älter als 13 Monate, erscheint eine Warnung.
+
+**Aktualisierung:** `npm run update:damodaran` (bzw. `node tools/update-damodaran.mjs`, offline mit `--from <ordner>`). Die GitHub Action `.github/workflows/update-damodaran.yml` läuft am 4. jedes Monats und kann manuell gestartet werden. Ablauf: Abruf der Excel-Dateien (kein HTML-Parsing), Einlesen mit SheetJS (nur Entwicklungsabhängigkeit, die App selbst bleibt ohne Abhängigkeiten), Prüfung, `npm test`, Commit.
+
+- **Harte Fehler** (fehlende Spalten oder Pflichtzeilen, nicht numerische Werte, < 80 Branchen, älterer Datenstand, ERP ≤ 0 % oder ≥ 20 %) → der betroffene Teil wird nicht übernommen, der letzte gültige Snapshot bleibt, und der Lauf schlägt fehl (GitHub benachrichtigt).
+- **Auffälligkeiten** (ungewöhnliche, aber ökonomisch mögliche Werte: Beta außerhalb 0,2–3, D/E > 5, ERP außerhalb 2–9 %, ERP-Sprung > 1,5 Prozentpunkte, starke Änderung der Branchenzahl) → Übernahme mit Warnung im Log, im Snapshot und auf der Seite.
+- Betas und Zuordnung werden nur bei neuem Datenstand übernommen; die ERP monatlich.
+- **Historie für Backtests:** `data/damodaran/history/erp-JJJJ-MM.json` (inkl. ganzer Monatsreihe) und `betas-JJJJ-MM.json`.
+- Zeitgesteuerte Actions laufen nur auf dem Default-Branch, also erst nach dem Merge. Ein Commit der Action dort löst auch das Cloudflare-Deployment aus.
 
 ## Grenzen
 
 - Nur Unternehmen mit US-GAAP-Berichten bei der SEC. ADRs und ausländische Emittenten (20-F/IFRS) werden nicht unterstützt.
 - Keine Analystenschätzungen (dafür gibt es keine verlässliche kostenlose Quelle). Die Bewertung basiert auf berichteten Zahlen.
-- Sondereffekte (Abschreibungen, Steuereffekte, Desinvestitionen, Gewinne aus Beteiligungen) werden nicht bereinigt. Hohe Accruals können daher auch unrealisierte Beteiligungsgewinne oder den Aufbau von Working Capital widerspiegeln.
-- Firmeneigene XBRL-Tags (Erweiterungen) sind in den Company Facts nicht enthalten. Werte, die nur dort stehen, fehlen.
-- Firmen mit Finanzierungstochter (z. B. Ford Credit) oder firmeneigenen XBRL-Tags können verzerrte EV-Kennzahlen haben. Die Konfidenz-Anzeige weist darauf hin.
+- Sondereffekte (Abschreibungen, Steuereffekte, Desinvestitionen) werden nicht bereinigt; nur Wertänderungen von Aktienbeteiligungen werden herausgerechnet. Hohe Accruals können auch den Aufbau von Working Capital widerspiegeln.
+- Firmeneigene XBRL-Tags (Erweiterungen) sind in den Company Facts nicht enthalten. Werte, die nur dort stehen, fehlen. Bei Firmen mit mehreren Aktiengattungen (z. B. Berkshire Hathaway, Hamilton Lane) fehlt deshalb oft die Aktienanzahl → „Nicht bewertbar“.
+- **Ticker-Zuordnung der SEC:** Nach Umstrukturierungen kann `company_tickers.json` einen Ticker einer neuen Holding-CIK ohne Historie zuordnen. Beispiel Dez. 2026: XOM zeigt auf eine neue CIK mit nur wenigen Werten; die Historie liegt unter CIK 34088. Die App lädt dann die kurze Historie. Die Test-Fixture nutzt die alte CIK (`node tools/make-fixture.mjs XOM=34088`).
+- Damodarans Branchenwerte sind US-Durchschnitte. Eine Firma, die nicht zum Durchschnitt ihrer Branche passt, wird über die eigene Verschuldung, aber nicht über ihr Geschäftsrisiko angepasst. Bei Banken (verschuldetes Beta) wird das 5-Jahres-Mittel für kleine Branchen nicht verwendet, weil Damodaran es nur unverschuldet ausweist.
 - Yahoos inoffizielle Chart-API kann sich ändern. Stooq ist als Kurs-Fallback eingebaut, verlangt aber teils eine Browser-Prüfung.
+
+## Nächste Schritte
+
+- **Basisraten in den Annahmen**, nicht nur als Hinweis: Mauboussin & Callahan, [„Bayes and Base Rates 2.0“](https://www.morganstanley.com/im/en-gb/institutional-investor/insights/consilient-observer/bayes-and-base-rates-2.html) (Consilient Observer, 13.05.2026). Startwachstum und Margenpfad an Verteilungen nach Größe und Branche ausrichten. Nominal und real trennen. 10-Jahres-CAGRs nicht als Startwachstum verwenden.
+- **Endwert konsistent verknüpfen:** g = RONIC × Reinvestitionsquote statt fester Endwert-Marge.
+- **Qualitätszusammenfassung** (Bilanz, Kapitalrendite, Gewinnqualität) als eigene Kachel.
+- **Point-in-Time-Backtest** mit den historischen Damodaran-Snapshots und Einreichungsdaten der SEC.
 
 ## Entwicklung
 
@@ -137,12 +215,31 @@ Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat
 npm test
 ```
 
-Die Tests (`tests/engine.test.mjs`) laufen ohne Abhängigkeiten. Sie prüfen die Rechen-Engine aus `public/index.html` (`<script id="engine">`) gegen echte, gekürzte SEC- und Yahoo-Daten in `tests/fixtures/` (AAPL, NVDA, XOM, JPM, KO, O, F).
+Die Tests laufen ohne Netz:
+
+- `tests/engine.test.mjs` prüft die Rechen-Engine aus `public/index.html` (`<script id="engine">`) mit dem eingebetteten Damodaran-Snapshot gegen echte, gekürzte SEC- und Yahoo-Daten von 14 Unternehmen in `tests/fixtures/` (NVDA, KO, HLNE, TDG, BRK-B, INTU, DECK, F, JPM, O, INTC, PLTR, AAPL, XOM). Die Prüfungen gelten der ökonomischen Eignung (Typ, Methoden, Doppelzählungen, fehlende Daten, Rundreisen, Schutzregel), nicht Kurszielen.
+- `tests/damodaran.test.mjs` prüft Parser und Validierung der Damodaran-Dateien mit synthetischen Tabellen.
+
+Werkzeuge:
+
+```bash
+node tools/make-fixture.mjs NVDA KO XOM=34088   # Fixtures neu erzeugen (SEC_UA setzen)
+node tools/report.mjs                           # Bewertungsübersicht aller Fixtures
+node tools/report.mjs --html alt.html           # dieselbe Übersicht mit einem älteren Stand der Engine
+```
+
+`docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026.
 
 ```
-public/index.html      Die komplette App (UI + Engine), eine Datei
-worker.js              Cloudflare-Worker-Proxy
-wrangler.toml          Deploy-Konfiguration
-tools/dev-server.mjs   Lokaler Server ohne Cloudflare
-tests/                 Tests + Fixtures
+public/index.html            Die komplette App (UI + Engine + Damodaran-Snapshot), eine Datei
+worker.js                    Cloudflare-Worker-Proxy
+wrangler.toml                Deploy-Konfiguration
+tools/dev-server.mjs         Lokaler Server ohne Cloudflare
+tools/update-damodaran.mjs   Damodaran-Snapshot aktualisieren (Skript + GitHub Action)
+tools/damodaran-lib.mjs      Parser und Prüfregeln dafür
+tools/make-fixture.mjs       Test-Fixtures erzeugen
+tools/report.mjs             Bewertungsübersicht / Vorher-Nachher
+data/damodaran/history/      Historische Snapshots
+tests/                       Tests + Fixtures
+docs/                        Vergleichsberichte
 ```
