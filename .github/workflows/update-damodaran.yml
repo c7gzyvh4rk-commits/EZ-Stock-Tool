@@ -25,7 +25,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+      - name: SheetJS installieren (Version fest, Prüfsumme geprüft)
+        run: node tools/install-xlsx.mjs
       - name: Snapshot aktualisieren
         id: upd
         run: node tools/update-damodaran.mjs

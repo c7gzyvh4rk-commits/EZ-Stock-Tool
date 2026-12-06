@@ -184,7 +184,7 @@ Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat
 
 Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" type="application/json">` in `public/index.html`. Die Seite bleibt so eine einzige Datei und funktioniert auch per `file://`. Datenstand (Bezugsdatum), Abrufdatum und Originalquelle stehen auf der Seite. Ist die ERP älter als 45 Tage oder sind die Betas älter als 13 Monate, erscheint eine Warnung.
 
-**Aktualisierung:** `npm run update:damodaran` (bzw. `node tools/update-damodaran.mjs`, offline mit `--from <ordner>`). Die GitHub Action `.github/workflows/update-damodaran.yml` läuft am 4. jedes Monats und kann manuell gestartet werden. Ablauf: Abruf der Excel-Dateien (kein HTML-Parsing), Einlesen mit SheetJS (nur Entwicklungsabhängigkeit, die App selbst bleibt ohne Abhängigkeiten), Prüfung, `npm test`, Commit.
+**Aktualisierung:** einmalig `npm run setup:xlsx`, dann `npm run update:damodaran` (bzw. `node tools/update-damodaran.mjs`, offline mit `--from <ordner>`). Die GitHub Action `.github/workflows/update-damodaran.yml` läuft am 4. jedes Monats und kann manuell gestartet werden. Ablauf: Abruf der Excel-Dateien (kein HTML-Parsing), Einlesen mit SheetJS, Prüfung, `npm test`, Commit. SheetJS steht bewusst nicht in `package.json`: App und Cloudflare-Build bleiben ohne Abhängigkeiten. `tools/install-xlsx.mjs` installiert eine feste Version und prüft vorher die SHA-256-Prüfsumme des Pakets.
 
 - **Harte Fehler** (fehlende Spalten oder Pflichtzeilen, nicht numerische Werte, < 80 Branchen, älterer Datenstand, ERP ≤ 0 % oder ≥ 20 %) → der betroffene Teil wird nicht übernommen, der letzte gültige Snapshot bleibt, und der Lauf schlägt fehl (GitHub benachrichtigt).
 - **Auffälligkeiten** (ungewöhnliche, aber ökonomisch mögliche Werte: Beta außerhalb 0,2–3, D/E > 5, ERP außerhalb 2–9 %, ERP-Sprung > 1,5 Prozentpunkte, starke Änderung der Branchenzahl) → Übernahme mit Warnung im Log, im Snapshot und auf der Seite.
@@ -237,6 +237,7 @@ wrangler.toml                Deploy-Konfiguration
 tools/dev-server.mjs         Lokaler Server ohne Cloudflare
 tools/update-damodaran.mjs   Damodaran-Snapshot aktualisieren (Skript + GitHub Action)
 tools/damodaran-lib.mjs      Parser und Prüfregeln dafür
+tools/install-xlsx.mjs       SheetJS für das Update-Skript installieren (Prüfsumme geprüft)
 tools/make-fixture.mjs       Test-Fixtures erzeugen
 tools/report.mjs             Bewertungsübersicht / Vorher-Nachher
 data/damodaran/history/      Historische Snapshots

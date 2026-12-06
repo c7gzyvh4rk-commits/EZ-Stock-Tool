@@ -10,9 +10,7 @@
     "report": "node tools/report.mjs",
     "fixture": "node tools/make-fixture.mjs",
     "update:damodaran": "node tools/update-damodaran.mjs",
-    "deploy": "npx wrangler deploy"
-  },
-  "devDependencies": {
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "deploy": "npx wrangler deploy",
+    "setup:xlsx": "node tools/install-xlsx.mjs"
   }
 }

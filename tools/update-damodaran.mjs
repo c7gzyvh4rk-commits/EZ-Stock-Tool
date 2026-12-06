@@ -12,9 +12,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as XLSX from "xlsx";
 import { SOURCES, IND_FIELDS, parseBetas, parseErp, buildMapping, validateBetas, validateErp, validateMapping, readBlock, writeBlock } from "./damodaran-lib.mjs";
 
+// SheetJS ist bewusst keine Abhängigkeit in package.json: Die App und der Cloudflare-Build bleiben
+// abhängigkeitsfrei. Installation (Version fest, Prüfsumme geprüft): npm run setup:xlsx
+let XLSX;
+try { XLSX = await import("xlsx"); } catch (e) {
+  console.error("SheetJS (xlsx) fehlt. Bitte zuerst ausführen: npm run setup:xlsx");
+  process.exit(1);
+}
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(root, "public", "index.html");
 const histDir = path.join(root, "data", "damodaran", "history");
