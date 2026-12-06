@@ -572,8 +572,51 @@ test("Widersprüchlich nur ohne Strukturbruch (AAPL bei Kurs 150: DCF teuer, Mul
   assert.equal(v.verdict.label, "Widersprüchlich");
 });
 
-test("Alle 14 Testunternehmen: Analyse läuft, Urteil vorhanden, nicht bewertbare Fälle klar benannt", () => {
-  for (const t of ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM"]) {
+test("MCD: in Mio. gemeldete Aktienanzahl (708.3 ‚shares‘) wird erkannt und skaliert", () => {
+  const r = run("MCD"), a = r.val.assumptions;
+  assert.ok(near(r.shares, 705.8e6, 1e6), `Aktien ${r.shares}`);
+  assert.ok(near(r.ttm.sharesDil, 708.3e6, 1e5));
+  assert.ok(near(r.ttm.eps, 12.7, 0.1), `EPS ${r.ttm.eps}`);
+  for (const y of r.years) assert.ok(y.sharesDil > 6e8 && y.sharesDil < 1.1e9, `${y.end}: ${y.sharesDil}`);
+  assert.ok(a.beta > 0.5 && a.beta < 2, `Beta ${a.beta}`);
+  assert.ok(r.val.intrinsic.mid > 150 && r.val.intrinsic.mid < 300, `innerer Wert ${r.val.intrinsic.mid}`);
+  assert.ok(r.val.relative.mid > 200 && r.val.relative.mid < 450, `Multiples ${r.val.relative.mid}`);
+  assert.equal(r.blockers.length, 0);
+  assert.ok(r.dataIssues.some((s) => /Mio\./.test(s) && /korrigiert/.test(s)));
+  // ohne Fehler gemeldete Zahlen bleiben unberührt, Hinweis nur bei Korrektur im genutzten Zeitraum
+  for (const t of ["KO", "AAPL", "NVDA"]) assert.ok(!run(t).dataIssues.some((s) => /korrigiert/.test(s)), t);
+});
+
+test("Skalierungsreparatur: synthetische Fakten mit ‚in Tsd.‘ gemeldeten Aktien, kein Fehlalarm als Split", () => {
+  const f = fx("KO");
+  const facts = JSON.parse(JSON.stringify(f.facts));
+  const ents = facts.facts["us-gaap"].WeightedAverageNumberOfDilutedSharesOutstanding.units.shares;
+  const lastEnd = ents.reduce((m, e) => (e.end > m ? e.end : m), "");
+  for (const e of ents) if (e.end >= lastEnd.slice(0, 4) - 2 + lastEnd.slice(4)) e.val /= 1000;
+  const r = runWith("KO", { facts }), ref = run("KO");
+  assert.ok(near(r.ttm.sharesDil, ref.ttm.sharesDil, 1), `${r.ttm.sharesDil} vs ${ref.ttm.sharesDil}`);
+  assert.ok(near(r.shares, ref.shares, 1));
+  assert.ok(near(r.val.intrinsic.mid, ref.val.intrinsic.mid, 1e-6));
+  assert.ok(r.dataIssues.some((s) => /korrigiert/.test(s)));
+});
+
+test("Schutzgeländer: unplausibel kleine Marktkapitalisierung blockiert das Urteil", () => {
+  const f = fx("KO");
+  const facts = JSON.parse(JSON.stringify(f.facts));
+  // Aktienzahl ohne Referenz (kein dei, kein EPS) künstlich auf 1/10⁶ setzen
+  delete facts.facts.dei;
+  for (const t of ["EarningsPerShareDiluted", "EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"]) delete facts.facts["us-gaap"][t];
+  for (const t of ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfSharesOutstandingBasic", "CommonStockSharesOutstanding"]) {
+    const u = facts.facts["us-gaap"][t]; if (u) for (const e of u.units.shares) e.val /= 1e6;
+  }
+  const r = runWith("KO", { facts });
+  assert.ok(r.blockers.some((s) => /unplausibel/.test(s)), r.blockers.join(" "));
+  assert.ok(r.val.verdict.unreliable);
+  assert.equal(r.confidence, "niedrig");
+});
+
+test("Alle 15 Testunternehmen: Analyse läuft, Urteil vorhanden, nicht bewertbare Fälle klar benannt", () => {
+  for (const t of ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM", "MCD"]) {
     const r = run(t), v = r.val;
     assert.ok(v.verdict && v.verdict.label, t);
     if (r.blockers.length) { assert.ok(v.verdict.unreliable, t); assert.equal(r.confidence, "niedrig", t); continue; }

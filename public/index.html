@@ -326,7 +326,7 @@ const Engine = (() => {
       const d = days(e.start, e.end);
       if (d < minD || d > maxD) continue;
       const p = m.get(e.end);
-      if (!p || e.filed > p.filed) m.set(e.end, { val: e.val, start: e.start, end: e.end, filed: e.filed });
+      if (!p || e.filed > p.filed) m.set(e.end, { val: e.val, start: e.start, end: e.end, filed: e.filed, scaled: e.scaled });
     }
     return m;
   }
@@ -335,7 +335,7 @@ const Engine = (() => {
     for (const e of entries) {
       if (e.start || !isNum(e.val)) continue;
       const p = m.get(e.end);
-      if (!p || e.filed > p.filed) m.set(e.end, { val: e.val, end: e.end, filed: e.filed });
+      if (!p || e.filed > p.filed) m.set(e.end, { val: e.val, end: e.end, filed: e.filed, scaled: e.scaled });
     }
     return m;
   }
@@ -355,12 +355,46 @@ const Engine = (() => {
     }
     return out;
   }
-  function flowSeries(facts, tags, key) {
+  // Skalierungsfehler bei Aktienanzahlen: Manche Emittenten melden „in Mio.“ mit der Einheit „shares“
+  // (z. B. McDonald's ab GJ 2021: 708.3 statt 708 300 000). Referenz je Eintrag: Nettogewinn / EPS derselben
+  // Periode, sonst die Deckblatt-Aktienzahl (dei). Liegt der Wert um ~10³ oder ~10⁶ darunter, wird er skaliert.
+  const SHARE_SCALES = [1e3, 1e6];
+  function shareScaleRefs(facts) {
+    const key = (e) => (e.start || "") + "|" + e.end;
+    const collect = (tags) => {
+      const m = new Map();
+      for (const t of tags) for (const e of unitEntries(facts, t)) if (e.start && isNum(e.val) && !m.has(key(e))) m.set(key(e), e.val);
+      return m;
+    };
+    let dei = NaN, le = "";
+    const deiF = facts && facts.facts && facts.facts.dei && facts.facts.dei.EntityCommonStockSharesOutstanding;
+    const deiArr = deiF && deiF.units && deiF.units.shares ? deiF.units.shares.filter((e) => isNum(e.val) && e.val > 0) : [];
+    for (const e of deiArr) if (e.end > le) le = e.end;
+    if (le) dei = sum([...new Set(deiArr.filter((e) => e.end === le).map((e) => e.val))]);
+    return { key, ni: collect(FLOW.netIncome), eps: collect(FLOW.eps), dei };
+  }
+  function shareScaleFactor(val, ref) {
+    if (!(val > 0) || !(ref > 0)) return 1;
+    return SHARE_SCALES.find((f) => Math.abs(ref / (val * f) - 1) < 0.15) || 1;
+  }
+  function fixShareScale(ents, refs) {
+    return ents.map((e) => {
+      if (!isNum(e.val) || !(e.val > 0)) return e;
+      let ref = NaN;
+      const k = refs.key(e), ni = refs.ni.get(k), eps = refs.eps.get(k);
+      if (e.start && isNum(ni) && isNum(eps) && Math.abs(eps) >= 0.05 && ni * eps > 0) ref = ni / eps;
+      if (!isNum(ref)) ref = refs.dei;
+      const f = shareScaleFactor(e.val, ref);
+      if (f === 1) return e;
+      return { ...e, val: e.val * f, scaled: f };
+    });
+  }
+  function flowSeries(facts, tags, key, shareRefs) {
     const seen = new Set();
     const per = [];
     for (const tag of tags) {
       if (seen.has(tag)) continue; seen.add(tag);
-      const ents = unitEntries(facts, tag);
+      const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag);
       const map = durMap(ents, 340, 390);
       if (map.size) per.push({ tag, ents, map });
     }
@@ -371,9 +405,12 @@ const Engine = (() => {
     }
     return { map: merge(per, mode), per };
   }
-  function instSeries(facts, tags) {
+  function instSeries(facts, tags, shareRefs) {
     const per = [];
-    for (const tag of tags) { const map = instMap(unitEntries(facts, tag)); if (map.size) per.push({ tag, map }); }
+    for (const tag of tags) {
+      const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag);
+      const map = instMap(ents); if (map.size) per.push({ tag, map });
+    }
     return { map: merge(per, "prio"), per };
   }
   // TTM = letztes Geschäftsjahr + laufendes YTD − YTD des Vorjahres
@@ -454,8 +491,9 @@ const Engine = (() => {
   // ---------------------------------------------------------------- Fundamentaldaten
   function buildFundamentals(facts, splits) {
     const F = {}, I = {};
-    for (const [k, tags] of Object.entries(FLOW)) F[k] = flowSeries(facts, tags, k);
-    for (const [k, tags] of Object.entries(INST)) I[k] = instSeries(facts, tags);
+    const shareRefs = shareScaleRefs(facts);
+    for (const [k, tags] of Object.entries(FLOW)) F[k] = flowSeries(facts, tags, k, k === "sharesDil" ? shareRefs : null);
+    for (const [k, tags] of Object.entries(INST)) I[k] = instSeries(facts, tags, k === "sharesOut" ? shareRefs : null);
 
     // Geschäftsjahresenden aus Umsatz, Gewinn und Cashflow (Lücken einzelner Tags überbrücken)
     let ends = [...new Set([...F.revenue.map.keys(), ...F.netIncome.map.keys(), ...F.ocf.map.keys()])].sort();
@@ -537,12 +575,19 @@ const Engine = (() => {
       sharesNowDate = le;
     }
     const sanity = div(sharesNow, ttm.sharesDil);
-    if (!isNum(sharesNow) || !(sanity > 0.6 && sanity < 1.6)) {
+    // dei um ~10³/10⁶ größer als die verwässerte Zahl: Skalierungsfehler der verwässerten Zahl, dei ist richtig
+    let deiScaleFix = false;
+    if (isNum(sharesNow) && shareScaleFactor(ttm.sharesDil, sharesNow) !== 1) deiScaleFix = true;
+    else if (!isNum(sharesNow) || !(sanity > 0.6 && sanity < 1.6)) {
       sharesNow = isNum(ttm.sharesOut) ? ttm.sharesOut : ttm.sharesDil;
       sharesNowDate = ttm.balanceDate;
     }
 
-    return { years, ttm, sharesNow, sharesNowDate, heuristicSplits: heur, tagsUsed: Object.fromEntries(Object.entries(F).map(([k, s]) => [k, [...new Set([...s.map.values()].map((v) => v.tag))]])) };
+    // Perioden, deren genutzte Aktienanzahl skaliert werden musste (nur für den Hinweis)
+    const scaledAt = (end) => [F.sharesDil.map, I.sharesOut.map].some((m) => { const v = getNear(m, end, 10); return !!(v && v.scaled); });
+    const shareScaleFixed = fyEnds.filter(scaledAt);
+    if ((q && q.end > lastFy && q.scaled) || deiScaleFix) shareScaleFixed.push(ttm.end);
+    return { years, ttm, sharesNow, sharesNowDate, heuristicSplits: heur, shareScaleFixed, tagsUsed: Object.fromEntries(Object.entries(F).map(([k, s]) => [k, [...new Set([...s.map.values()].map((v) => v.tag))]])) };
   }
 
   // Abgeleitete Größen je Periode
@@ -1632,6 +1677,10 @@ const Engine = (() => {
     const blockers = [];
     if (!(shares > 0)) blockers.push("Die Aktienanzahl ist in den SEC-Standarddaten nicht ermittelbar (z. B. mehrere Aktiengattungen oder firmeneigene Tags) – ohne sie lässt sich kein Wert je Aktie berechnen.");
     if (cls.holding) blockers.push(`Beteiligungsholding/Mischkonzern (Beteiligungen ${fmtP(cls.holding.invShare, 0)} der Bilanzsumme): Beteiligungsportfolio und verschiedene Geschäftsfelder müssten getrennt bewertet werden (Sum-of-the-Parts); dafür reichen die Standarddaten nicht.`);
+    // Schutzgeländer: Marktkapitalisierung < 0,1 % von Umsatz bzw. Bilanzsumme deutet auf eine falsch skalierte Aktienanzahl
+    const scaleBase = Math.max(nz(ttm.revenue), nz(ttm.assets));
+    if (shares > 0 && isNum(price) && price > 0 && scaleBase > 0 && price * shares < 0.001 * scaleBase)
+      blockers.push(`Die Aktienanzahl (${nf(0).format(shares)}) ist unplausibel: Kurs × Aktien ergibt ${fmtM(price * shares)} Marktkapitalisierung bei ${fmtM(scaleBase)} ${nz(ttm.revenue) >= nz(ttm.assets) ? "Umsatz" : "Bilanzsumme"} – vermutlich falsch skalierte SEC-Daten.`);
     if (cls.captiveFinance) blockers.push(`Finanzierungstochter (Kundenfinanzierung ${fmtP(cls.captiveFinance.share, 0)} der Bilanzsumme): Industrie- und Finanzierungsgeschäft müssten getrennt bewertet werden; die Konzernzahlen vermischen beides.`);
     const ctx = { years, ttm, cls, price, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
     const val = valuation(ctx);
@@ -1641,6 +1690,7 @@ const Engine = (() => {
 
     // Datenqualität
     const issues = [];
+    if (fund.shareScaleFixed.length) issues.push(`Aktienanzahl vom Emittenten in Mio./Tsd. statt Stück gemeldet (${fund.shareScaleFixed.length} Perioden, zuletzt ${fund.shareScaleFixed[fund.shareScaleFixed.length - 1]}) – anhand Gewinn/EPS bzw. Deckblatt-Aktienzahl korrigiert`);
     if (years.length < 6) issues.push(`nur ${years.length} Geschäftsjahre in den SEC-Daten`);
     if (capexEst.length) issues.push(`Capex für ${capexEst.includes("TTM") ? "" : "GJ "}${yearSpan(capexEst)} aus der mittleren Capex-Quote geschätzt (firmeneigene XBRL-Tags)${capexEst.includes("TTM") ? "" : "; TTM und übrige Jahre gemeldet"}`);
     if (ttm.stInvStale) issues.push(`Wertpapiere seit ${ttm.stInvStale.since} nicht mehr als Standard-Tag gemeldet (zuletzt ${fmtM(ttm.stInvStale.lastVal)}) – Nettoverschuldung vermutlich zu hoch`);
