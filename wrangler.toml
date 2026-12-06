@@ -22,3 +22,9 @@ run_worker_first = ["/api"]
 #   Dashboard: Workers & Pages -> ez-stock-tool -> Settings -> Variables and Secrets -> Add (Typ: Secret)
 #   oder:      npx wrangler secret put SEC_UA
 # Wert z. B.:  EZ-Stock-Tool vorname.nachname@example.com
+
+# Vorschauen für Nicht-Produktions-Branches (`npx wrangler preview`, z. B. in
+# Workers Builds). Der Block ist Pflicht, darf aber leer sein. Vorschauen erben
+# keine Produktions-Secrets: SEC_UA einmalig für alle neuen Vorschauen setzen mit
+#   npx wrangler preview base-config secret put SEC_UA
+[previews]

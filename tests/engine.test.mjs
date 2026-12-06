@@ -1,6 +1,7 @@
 // Tests der Rechen-Engine aus public/index.html
-// Ausführen: node --test tests/
-// Fixtures: echte SEC-Companyfacts (auf genutzte Tags gekürzt) + Yahoo-Monatskurse, Stand Dez. 2026.
+// Ausführen: npm test
+// Fixtures: echte SEC-Companyfacts (auf genutzte Tags gekürzt) + Yahoo-Monatskurse, Stand Dez. 2026
+// (erzeugt mit tools/make-fixture.mjs). Damodaran-Daten: Snapshot-Block in public/index.html.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,6 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const html = fs.readFileSync(path.join(here, "..", "public", "index.html"), "utf8");
 const code = html.match(/<script id="engine">([\s\S]*?)<\/script>/)[1];
 const Engine = new Function(code + "; return Engine;")();
+const damo = JSON.parse(html.match(/<script id="damodaran" type="application\/json">([\s\S]*?)<\/script>/)[1]);
 
 const fx = (n) => JSON.parse(fs.readFileSync(path.join(here, "fixtures", n + ".json"), "utf8"));
 const bench = Engine.parseYahoo(JSON.parse(fs.readFileSync(path.join(here, "fixtures", "SPY.json"), "utf8")));
@@ -20,9 +22,16 @@ const cache = {};
 function run(t) {
   if (!cache[t]) {
     const f = fx(t);
-    cache[t] = Engine.analyze({ ticker: t, facts: f.facts, submissions: f.submissions, prices: Engine.parseYahoo(f.yahoo), bench, rf });
+    cache[t] = Engine.analyze({ ticker: t, facts: f.facts, submissions: f.submissions, prices: Engine.parseYahoo(f.yahoo), bench, rf, damo, settings: {} });
   }
   return cache[t];
+}
+// Variante mit eigenen Einstellungen, Kurs oder Zins (ohne Cache)
+function runWith(t, { settings = {}, price, rfx = rf, damoX = damo, facts } = {}) {
+  const f = fx(t);
+  const p = Engine.parseYahoo(f.yahoo);
+  if (isFinite(price)) p.price = price;
+  return Engine.analyze({ ticker: t, facts: facts || f.facts, submissions: f.submissions, prices: p, bench, rf: rfx, damo: damoX, settings });
 }
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 
@@ -141,74 +150,6 @@ test("Heuristische Split-Erkennung ohne Kursdaten-Splits", () => {
   for (let i = 1; i < sh.length; i++) assert.ok(sh[i] / sh[i - 1] < 1.5 && sh[i] / sh[i - 1] > 0.67, `Sprung bei ${r.years[i].end}`);
 });
 
-test("Innerer Wert und relative Bewertung werden getrennt ausgewiesen", () => {
-  for (const t of ["AAPL", "NVDA", "XOM", "JPM", "O", "KO"]) {
-    const v = run(t).val;
-    assert.ok(v.intrinsic && v.relative, t);
-    for (const g of [v.intrinsic, v.relative]) assert.ok(g.low <= g.mid && g.mid <= g.high, t);
-    for (const m of v.methods) assert.ok(["intrinsic", "relative"].includes(m.kind), `${t} ${m.key}`);
-    assert.equal(v.verdict.basis, "intrinsic", t);
-  }
-  // Ford: DCF wegen geschätzter Schulden ≤ 0 -> nur relative Bewertung, Grund wird mitgeliefert
-  const f = run("F").val;
-  assert.equal(f.intrinsic, null);
-  assert.equal(f.verdict.basis, "relative");
-  assert.ok(f.assumptions.dcfDropped <= 0);
-});
-
-test("NVDA: DCF und hist. Multiples widersprechen sich -> kein eindeutiges Urteil", () => {
-  const r = run("NVDA"), v = r.val;
-  assert.ok(r.price > v.intrinsic.high && r.price < v.relative.low);
-  assert.equal(v.verdict.label, "Widersprüchlich");
-  assert.equal(v.verdict.conflict, true);
-  assert.ok(r.rc.risks.some((x) => x.title === "Bewertungsmethoden widersprechen sich"));
-});
-
-test("Reverse-DCF: Vergleich mit dem eigenen Basisszenario, nicht mit Vergangenheitswachstum", () => {
-  const v = run("NVDA").val, imp = v.implied;
-  assert.equal(imp.refType, "model");
-  assert.ok(imp.g0 > v.assumptions.gBase, "eingepreistes Startwachstum über dem Basisszenario");
-  assert.ok(near(imp.ref, Engine.dcfFcf(1, v.assumptions.gBase, 0.025, 0.1).cagr, 1e-12));
-  assert.ok(imp.cagr < imp.g0 && imp.cagr > 0.025, "CAGR eines abklingenden Pfads");
-  assert.ok(near(imp.endVal, run("NVDA").ttm.revenue * imp.mult, 1));
-  assert.equal(imp.bigCo, true);
-  const rc = run("NVDA").rc;
-  assert.ok(!rc.chances.some((x) => x.title === "Niedrige Erwartungen eingepreist"));
-  assert.ok(rc.risks.some((x) => x.title === "Hohe Erwartungen eingepreist"));
-  // Konsistenz: Kurs über dem DCF-Basiswert <=> eingepreistes Wachstum über dem Basisszenario
-  for (const t of ["AAPL", "KO", "XOM"]) {
-    const w = run(t).val;
-    assert.equal(run(t).price > w.intrinsic.mid, w.implied.g0 > w.assumptions.gBase, t);
-  }
-});
-
-test("DCF diskontiert FCFF mit WACC; Diskontsatz-Kappe wird ausgewiesen", () => {
-  const ko = run("KO"), a = ko.val.assumptions;
-  assert.ok(a.wacc && a.wacc.wD > 0 && a.wacc.value < a.re, "WACC unter Eigenkapitalkosten bei Fremdkapital");
-  assert.ok(ko.ttm.fcff > ko.ttm.fcfAdj, "FCFF = FCF + Zinsen nach Steuern");
-  const nv = run("NVDA").val.assumptions;
-  assert.ok(nv.reCapm > nv.rMax && nv.rCapped && nv.re === nv.rMax);
-  // Finanzwerte/REITs: Eigenkapitalebene, kein WACC
-  assert.equal(run("JPM").val.assumptions.wacc, null);
-  assert.equal(run("O").val.assumptions.wacc, null);
-  // Sensitivität: höherer Diskontsatz -> niedrigerer Wert, Bulle > Basis > Bär
-  const s = run("KO").val.sens;
-  assert.equal(s.rows.length, 3);
-  for (let i = 1; i < 3; i++) assert.ok(s.rows[i].vals[1] < s.rows[i - 1].vals[1]);
-  for (const row of s.rows) assert.ok(row.vals[0] < row.vals[1] && row.vals[1] < row.vals[2]);
-  assert.ok(near(s.rows[1].vals[1], run("KO").val.intrinsic.mid, 1e-9));
-});
-
-test("Datenqualität: fehlende Wertpapiere und geschätzte Capex-Jahre werden benannt", () => {
-  const r = run("NVDA");
-  assert.ok(r.ttm.stInvStale && r.ttm.stInvStale.since === "2025-10-26");
-  assert.ok(r.dataIssues.some((s) => s.startsWith("Wertpapiere seit 2025-10-26")));
-  assert.ok(r.dataIssues.some((s) => s.includes("GJ 2016–2021") && s.includes("TTM und übrige Jahre gemeldet")));
-  const nd = r.metrics.quality.find((m) => m.label === "Nettoverschuldung/EBITDA");
-  assert.equal(nd.light, "n");
-  assert.equal(run("AAPL").ttm.stInvStale, undefined);
-});
-
 test("Aktualität: 8-K mit Quartalszahlen nach dem letzten 10-Q wird erkannt", () => {
   const recent = (rows) => ({ filings: { recent: { form: rows.map((x) => x[0]), filingDate: rows.map((x) => x[1]), reportDate: rows.map((x) => x[2]), items: rows.map((x) => x[3] || "") } } });
   const s1 = Engine.filingStatus(recent([["8-K", "2026-11-19", "2026-11-19", "2.02,9.01"], ["10-Q", "2026-08-27", "2026-07-26"]]), "2026-07-26");
@@ -236,4 +177,409 @@ test("Kontextabhängige Ampeln: Piotroski und Rule of 40 bei NVDA nur als Info",
   assert.ok(!run("NVDA").rc.risks.some((x) => x.title === "Schwacher Piotroski-Score"));
   const az = run("AAPL").metrics.quality.find((m) => m.label.startsWith("Altman"));
   if (az && az.fmt === "gt") assert.equal(az.value, 10);
+});
+
+// ======================================================================= Abzinsung und Endwert
+test("Zinspfad: konstanter Satz = klassische Formel; Pfad = kumuliertes Produkt der Jahresfaktoren", () => {
+  const flows = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+  const r = 0.09, gT = 0.025;
+  let classic = 0;
+  flows.forEach((f, i) => { classic += f / (1 + r) ** (i + 1); });
+  classic += (flows[9] * (1 + gT)) / (r - gT) / (1 + r) ** 10;
+  assert.ok(near(Engine.pvFlows(flows, r, gT).pv, classic, 1e-9));
+  // Pfad r=0,11 (Jahre 1–5) -> rT=0,08 (Jahre 6–10 linear), Endwert mit rT
+  const disc = { r: 0.11, rT: 0.08 };
+  const rates = flows.map((_, i) => Engine.rateAt(disc, i + 1));
+  assert.deepEqual(rates.slice(0, 5), [0.11, 0.11, 0.11, 0.11, 0.11]);
+  assert.ok(near(rates[9], 0.08, 1e-12) && near(rates[7], 0.11 - 0.03 * 3 / 5, 1e-12));
+  let df = 1, pv = 0;
+  flows.forEach((f, i) => { df *= 1 + rates[i]; pv += f / df; });
+  pv += (flows[9] * (1 + gT)) / (0.08 - gT) / df;
+  assert.ok(near(Engine.pvFlows(flows, disc, gT).pv, pv, 1e-9));
+  // r = rT als Pfad ist identisch mit konstantem Satz
+  assert.ok(near(Engine.pvFlows(flows, { r: 0.09, rT: 0.09 }, gT).pv, classic, 1e-9));
+});
+
+test("Schutzregel: nur der Terminal-Satz muss über gT liegen; sonst kein Endwert, keine Anhebung", () => {
+  const flows = new Array(10).fill(100);
+  // expliziter Satz unter gT ist zulässig, solange rT > gT
+  const ok = Engine.pvFlows(flows, { r: 0.01, rT: 0.07 }, 0.025);
+  assert.ok(isFinite(ok.pv) && !ok.noTV);
+  for (const rT of [0.025, 0.02]) {
+    const bad = Engine.pvFlows(flows, { r: 0.09, rT }, 0.025);
+    assert.ok(bad.noTV && Number.isNaN(bad.pv));
+  }
+});
+
+test("Endwert-Anteil: > 100 % bei negativen Cashflows möglich, bei operativem Wert 0 nicht definiert", () => {
+  const neg = Engine.pvFlows([-50, -40, -30, -20, -10, 0, 10, 20, 30, 40], 0.09, 0.025);
+  assert.ok(isFinite(neg.tvShare) && neg.tvShare > 1, `tvShare ${neg.tvShare}`);
+  assert.ok(near(neg.pvExplicit + neg.pvTV, neg.pv, 1e-9));
+  // Fluss so wählen, dass pv exakt 0 ergibt: Endwert kompensiert explizite Phase
+  const base = [-100, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+  const p = Engine.pvFlows(base, 0.1, 0.025);
+  const k = -p.pvExplicit; // Skalierung des letzten Flusses bis pv = 0
+  const lastPv = (1 / 1.1 ** 10) * (1 + (1.025) / (0.1 - 0.025));
+  const flows0 = base.slice(); flows0[9] = 1 + (-p.pv) / lastPv;
+  const z = Engine.pvFlows(flows0, 0.1, 0.025);
+  assert.ok(Math.abs(z.pv) < 1e-9 || Number.isNaN(z.tvShare));
+  const exact = Engine.pvFlows([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0.1, 0.025);
+  assert.equal(exact.pv, 0);
+  assert.ok(Number.isNaN(exact.tvShare));
+  assert.ok(k > 0);
+});
+
+test("Reverse-DCF mit dynamischem Zinspfad: Rundreise (NVDA) und konstanter Satz (KO)", () => {
+  for (const t of ["NVDA", "KO"]) {
+    const r = run(t), v = r.val, a = v.assumptions, imp = v.implied;
+    assert.ok(imp && !imp.unsolved && isFinite(imp.g0), t);
+    const target = v.mcap + a.bridge;
+    const pv = imp.kind === "rev"
+      ? Engine.dcfRevenue(r.ttm.revenue, imp.g0, a.gT, a.m0, a.mT, a.disc, a.ramp).pv
+      : Engine.dcfFcf(a.cfNorm, imp.g0, a.gT, a.disc).pv;
+    assert.ok(Math.abs(pv / target - 1) < 1e-3, `${t}: ${pv} vs ${target}`);
+  }
+  // NVDA ist ein Wachstumstyp mit Pfad, KO behält konstanten Satz
+  assert.equal(typeof run("NVDA").val.assumptions.disc, "object");
+  assert.equal(typeof run("KO").val.assumptions.disc, "number");
+});
+
+test("Reverse-WACC: Rundreise, äquivalenter konstanter Satz und nicht lösbare Fälle", () => {
+  for (const t of ["NVDA", "KO", "AAPL"]) {
+    const r = run(t), v = r.val, a = v.assumptions, ir = v.impliedR;
+    assert.equal(ir.status, "ok", t);
+    assert.ok(ir.r > a.gT, `${t}: Lösung über gT`);
+    const raw = (c) => (a.dcfBase && a.m0 !== undefined
+      ? Engine.dcfRevenue(r.ttm.revenue, a.scen.base.g, a.gT, a.m0, a.mT, c, a.ramp).pv
+      : Engine.dcfFcf(a.cfNorm, a.scen.base.g, a.gT, c).pv);
+    assert.ok(Math.abs(raw(ir.r) / ir.target - 1) < 1e-3, `${t} Rundreise`);
+    // äquivalenter konstanter Satz liefert denselben Wert wie der Zinspfad
+    assert.ok(Math.abs(raw(ir.rEq) / a.dcfBase.pv - 1) < 1e-6, `${t} rEq`);
+    if (typeof a.disc === "number") assert.equal(ir.rEq, a.disc);
+    else assert.ok(ir.rEq < a.disc.r && ir.rEq > a.disc.rT, "rEq liegt zwischen r und rT");
+  }
+  // Kurs extrem hoch -> nicht einmal knapp über gT erreichbar; extrem niedrig -> selbst 100 % reichen nicht
+  const hi = runWith("KO", { price: run("KO").price * 1e6 }).val;
+  assert.equal(hi.impliedR.status, "aboveMax");
+  assert.ok(Number.isNaN(hi.impliedR.r));
+  // Kurs unter dem Barwert bei 100 % Kapitalkosten (EK-DCF, PLTR: Ziel = Börsenwert − Cash > 0, aber winzig)
+  const pl = run("PLTR");
+  const tiny = (pl.ttm.cashAll + 1e6) / pl.shares;
+  const lo = runWith("PLTR", { price: tiny }).val;
+  assert.equal(lo.impliedR.status, "belowMin");
+  assert.ok(Number.isNaN(lo.impliedR.r));
+  // Kurs unter dem Cash-Bestand: Zielwert ≤ 0
+  const neg = runWith("PLTR", { price: pl.price * 1e-6 }).val;
+  assert.equal(neg.impliedR.status, "targetNonPos");
+  // auch der Reverse-DCF meldet „nicht lösbar“ statt NaN
+  assert.ok(hi.implied.unsolved === true);
+  assert.ok(neg.implied.unsolved === true);
+});
+
+// ======================================================================= Kapitalkosten
+test("Bottom-up-Beta: unverschuldetes Branchenbeta, neu verschuldet zu Marktwerten (KO)", () => {
+  const r = run("KO"), a = r.val.assumptions;
+  assert.equal(a.betaKind, "bottomUp");
+  assert.equal(a.industry.name, "Beverage (Soft)");
+  const de = r.ttm.debt / r.val.mcap;
+  assert.ok(near(a.de, de, 1e-12));
+  assert.ok(near(a.beta, a.industry.buUse * (1 + (1 - a.tM) * de), 1e-12));
+  assert.ok(near(a.re, a.rf + a.beta * a.erp, 1e-12));
+  assert.ok(near(a.r, (1 - a.wD) * a.re + a.wD * a.rd * (1 - a.t), 1e-12));
+  // Regressionsbeta bleibt sichtbar, wird aber nicht verwendet
+  assert.ok(isFinite(a.betaReg) && a.betaReg !== a.beta);
+  // ERP aus dem Damodaran-Snapshot
+  assert.equal(a.erpSrc, "damodaran");
+  assert.equal(a.erp, damo.erp.value);
+});
+
+test("Kleine Branchen (< 20 Firmen) nutzen Damodarans 5-Jahres-Mittel des unverschuldeten Betas", () => {
+  // datenunabhängig (der Snapshot wird jährlich ersetzt): jede Branche über ihren Ticker-Eintrag prüfen
+  const F = damo.betas.fields, iN = F.indexOf("n"), iAvg = F.indexOf("buCashAvg");
+  const tickerFor = (idx) => Object.keys(damo.map.tickers).find((k) => damo.map.tickers[k] === idx);
+  const small = damo.betas.industries.findIndex((r) => r[iN] < 20 && typeof r[iAvg] === "number" && tickerFor(damo.betas.industries.indexOf(r)));
+  const large = damo.betas.industries.findIndex((r) => r[iN] >= 20 && tickerFor(damo.betas.industries.indexOf(r)));
+  assert.ok(small >= 0 && large >= 0);
+  const ind = Engine.industryFor(tickerFor(small), "", damo);
+  assert.ok(ind.n < 20 && ind.smallSample);
+  assert.equal(ind.buUse, ind.buCashAvg);
+  const big = Engine.industryFor(tickerFor(large), "", damo);
+  assert.ok(!big.smallSample && big.buUse === big.buCash);
+  // Zuordnung über SIC, wenn der Ticker fehlt; Aktiengattungen (BRK-B -> BRK.B)
+  const bySic = Engine.industryFor("ZZZZ", "3674", damo);
+  assert.equal(bySic.src, "sic");
+  assert.equal(Engine.industryFor("ZZZZ", "", damo), null);
+  assert.equal(Engine.industryFor("NVDA", "3674", null), null);
+});
+
+test("Banken, REITs und Finanzierungstöchter: verschuldetes Branchenbeta ohne Neuverschuldung", () => {
+  assert.equal(run("JPM").val.assumptions.betaKind, "industryLevered");
+  assert.equal(run("O").val.assumptions.betaKind, "industryLevered");
+  const f = run("F").val.assumptions;
+  assert.equal(f.betaKind, "industryLeveredNoRelever");
+  assert.equal(f.useFcff, false);
+  assert.ok(near(f.beta, f.industry.beta, 1e-12));
+});
+
+test("Keine harte Kappung: hohe Betas/ERP ergeben hohe Sätze, mit Hinweis außerhalb 5–16 %", () => {
+  const r = runWith("NVDA", { settings: { erp: 0.1 } }).val.assumptions;
+  assert.equal(r.erpSrc, "manual");
+  assert.ok(r.r > 0.16, `r ${r.r}`);
+  assert.ok(r.warn.some((w) => w.code === "range"));
+  assert.ok(!("rCapped" in r));
+});
+
+test("ERP: manuelle Vorgabe > Damodaran > 5 % Standard; Beta ohne Branchendaten aus Regression", () => {
+  const man = runWith("KO", { settings: { erp: 0.055 } }).val.assumptions;
+  assert.equal(man.erp, 0.055); assert.equal(man.erpSrc, "manual");
+  const none = runWith("KO", { damoX: null });
+  const a = none.val.assumptions;
+  assert.equal(a.erp, 0.05); assert.equal(a.erpSrc, "default");
+  assert.equal(a.betaKind, "regression");
+  assert.ok(near(a.beta, none.mkt.beta, 1e-12));
+  assert.ok(none.dataIssues.some((s) => /Branche|Damodaran/.test(s)));
+  assert.ok(none.dataIssues.some((s) => /ERP|Marktrisikoprämie/.test(s)));
+  // ungültige manuelle Werte werden ignoriert
+  assert.equal(runWith("KO", { settings: { erp: 0.5 } }).val.assumptions.erpSrc, "damodaran");
+});
+
+test("rf und ERP konsistent: Hinweis bei Abweichung vom T-Bond-Satz der ERP-Berechnung", () => {
+  const tb = damo.erp.tbond;
+  assert.ok(!runWith("KO", { rfx: tb }).val.assumptions.warn.some((w) => w.code === "rfErp"));
+  assert.ok(runWith("KO", { rfx: tb + 0.01 }).val.assumptions.warn.some((w) => w.code === "rfErp"));
+});
+
+// ======================================================================= Terminal-WACC
+test("Reifephase: reife Typen behalten ihren Satz, Wachstumstypen gleiten auf einen gewichteten Reife-WACC", () => {
+  for (const t of ["KO", "AAPL", "XOM", "JPM", "O"]) {
+    const a = run(t).val.assumptions;
+    assert.equal(a.rT, a.r, t);
+    assert.equal(a.term, null, t);
+  }
+  const r = run("NVDA"), a = r.val.assumptions, T = a.term;
+  assert.equal(T.mode, "market");
+  assert.equal(T.betaT, 1);
+  assert.ok(near(T.deT, a.industry.de, 1e-12));
+  assert.ok(near(T.wDT, T.deT / (1 + T.deT), 1e-12));
+  assert.ok(near(T.reT, a.rf + a.erp, 1e-12));
+  // echter WACC aus EK- und FK-Kosten, nicht nur CAPM
+  assert.ok(near(a.rT, (1 - T.wDT) * T.reT + T.wDT * T.rdT * (1 - T.tT), 1e-12));
+  assert.ok(a.rT < T.reT);
+  assert.equal(T.kind, "WACC");
+  assert.ok(isFinite(a.tvShare));
+});
+
+test("Reifephase: Terminal-Beta konfigurierbar (Wert oder langfristiges Branchenbeta)", () => {
+  const b12 = runWith("NVDA", { settings: { terminalBetaValue: 1.2 } }).val.assumptions;
+  assert.equal(b12.term.betaT, 1.2);
+  assert.ok(b12.rT > run("NVDA").val.assumptions.rT);
+  const ind = runWith("NVDA", { settings: { terminalBeta: "industry" } }).val.assumptions;
+  assert.equal(ind.term.mode, "industry");
+  assert.ok(near(ind.term.betaT, ind.industry.buUse * (1 + (1 - ind.tM) * ind.industry.de), 1e-12));
+  // Eigenkapital-DCF (PLTR): Reifesatz = EK-Kosten mit βT
+  const p = run("PLTR").val.assumptions;
+  assert.equal(p.useFcff, false);
+  assert.equal(p.term.kind, "EK-Kosten");
+  assert.ok(near(p.rT, p.rf + p.term.betaT * p.erp, 1e-12));
+});
+
+test("Terminal-Satz ≤ gT: kein DCF (keine Anhebung), Begründung sichtbar; knapper Abstand -> Warnung", () => {
+  const dmLow = { ...damo, erp: { ...damo.erp, value: 0.01 } };
+  const r = runWith("NVDA", { rfx: 0.005, damoX: dmLow, settings: { terminalBetaValue: 0.5 } });
+  const v = r.val;
+  assert.ok(v.assumptions.rT <= Engine.G_TERMINAL);
+  assert.ok(v.assumptions.dcfInvalid && /kein Endwert/.test(v.assumptions.dcfInvalid));
+  assert.ok(!v.methods.some((m) => m.key === "dcfRev"));
+  assert.equal(v.impliedR, null);
+  assert.ok(v.assumptions.warn.some((w) => w.code === "noTV"));
+  // knapp: rT zwischen gT und gT + 2 Pp.
+  const t = runWith("KO", { rfx: 0.02, settings: { erp: 0.02 } }).val.assumptions;
+  assert.ok(t.rT > t.gT && t.rT - t.gT < 0.02, `rT ${t.rT}`);
+  assert.ok(t.warn.some((w) => w.code === "tight"));
+});
+
+// ======================================================================= Sensitivität
+test("Sensitivität: ±2 Pp. auf r und rT, monoton; Basiszelle = DCF-Basiswert; Zeile ohne Reifephase", () => {
+  for (const t of ["NVDA", "KO"]) {
+    const v = run(t).val, s = v.sens;
+    assert.equal(s.rows.length, 5);
+    assert.deepEqual(s.rows.map((x) => x.d), [-0.02, -0.01, 0, 0.01, 0.02]);
+    const dcf = v.methods.find((m) => m.key === "dcf" || m.key === "dcfRev");
+    assert.ok(near(s.rows[2].vals[1], dcf.mid, 1e-6));
+    assert.ok(near(s.grid[1].vals[1], dcf.mid, 1e-6));
+    for (let i = 1; i < 5; i++) if (!s.rows[i - 1].noTV) assert.ok(s.rows[i].vals[1] < s.rows[i - 1].vals[1], `${t} monoton`);
+    for (const row of s.rows) assert.ok(near(row.rT - row.r, v.assumptions.rT - v.assumptions.r, 1e-12));
+    // höhere Zielmarge/Niveau -> höherer Wert
+    assert.ok(s.grid[2].vals[1] > s.grid[1].vals[1] && s.grid[1].vals[1] > s.grid[0].vals[1]);
+  }
+  assert.ok(run("NVDA").val.sens.noFade && run("NVDA").val.sens.noFade.rT === run("NVDA").val.assumptions.r);
+  assert.equal(run("KO").val.sens.noFade, null);
+});
+
+// ======================================================================= Geschäftsmodelle
+test("Kapitalarme Finanzwerte: HLNE als Vermögensverwalter, nicht über Bank-KBV; ohne Aktienzahl ‚Nicht bewertbar‘", () => {
+  const r = run("HLNE");
+  assert.equal(r.cls.finSub.kind, "assetmgr");
+  assert.equal(r.cls.finSub.balance, false);
+  assert.notEqual(r.cls.type, "financial");
+  assert.ok(!r.val.methods.some((m) => m.key === "pbJust"));
+  assert.ok(!(r.shares > 0));
+  assert.equal(r.val.verdict.label, "Nicht bewertbar");
+  assert.equal(r.confidence, "niedrig");
+  assert.ok(r.blockers.some((b) => b.includes("Aktienanzahl")));
+});
+
+test("Banken bleiben beim Buchwertansatz (JPM)", () => {
+  const r = run("JPM");
+  assert.equal(r.cls.finSub.kind, "bank");
+  assert.equal(r.cls.type, "financial");
+  assert.ok(r.val.methods.some((m) => m.key === "pbJust"));
+  assert.equal(r.blockers.length, 0);
+});
+
+test("Mischkonzern (BRK): Beteiligungsgewinne bereinigt, keine belastbare Standardbewertung", () => {
+  const r = run("BRK-B");
+  assert.ok(r.cls.holding);
+  assert.ok(r.ttm.niAdj !== 0);
+  assert.ok(near(r.ttm.niAdj, r.ttm.eqGain * 0.79, 1));
+  assert.ok(near(r.ttm.netIncome, r.ttm._niReported - r.ttm.niAdj, 1));
+  assert.ok(r.dataIssues.some((s) => s.includes("Aktienbeteiligungen")));
+  assert.equal(r.confidence, "niedrig");
+  assert.ok(r.val.verdict.unreliable);
+  assert.ok(r.blockers.some((b) => b.includes("Beteiligungsholding")));
+  // nur ein zusammengefasstes Blocker-Risiko
+  assert.equal(r.rc.risks.filter((x) => x.title === "Keine belastbare Standardbewertung").length, 1);
+});
+
+test("Bereinigung um Beteiligungsgewinne ist idempotent und greift nur bei wesentlichen Beträgen", () => {
+  const y = { _niReported: 100, _epsReported: 1, netIncome: 100, eps: 1, eqGain: 2, sharesDil: 100 };
+  Engine.derive(y);
+  assert.equal(y.niAdj, 0);
+  const z = { netIncome: 100, eps: 1, eqGain: 40, sharesDil: 100, pretax: 120, interest: 0 };
+  Engine.derive(z); const n1 = z.netIncome; Engine.derive(z);
+  assert.equal(z.netIncome, n1);
+  assert.ok(near(n1, 100 - 40 * 0.79, 1e-9));
+});
+
+test("Finanzierungstochter (F): ‚Nicht belastbar bewertbar‘, Kennzahlen bleiben sichtbar", () => {
+  const r = run("F");
+  assert.ok(r.cls.captiveFinance && r.cls.captiveFinance.share > 0.2);
+  assert.equal(r.val.verdict.label, "Nicht belastbar bewertbar");
+  assert.equal(r.confidence, "niedrig");
+  assert.ok(r.metrics.valuation.length > 0);
+});
+
+test("Negatives Eigenkapital (TDG): keine Buchwert-Methoden, Hinweis, Bewertung läuft", () => {
+  const r = run("TDG");
+  assert.ok(r.cls.negEquity);
+  assert.ok(!r.val.methods.some((m) => ["pbJust", "pbHist"].includes(m.key)));
+  assert.ok(r.cls.reasons.some((s) => s.includes("Negatives Eigenkapital")));
+  assert.ok(r.rc.risks.some((x) => x.title === "Negatives Eigenkapital") || r.rc.risks.length === 5);
+  assert.ok(r.val.intrinsic && r.val.intrinsic.mid > 0);
+});
+
+test("INTC: Verlustjahr wird über normalisierte Margen bewertet, kein Absturz", () => {
+  const r = run("INTC");
+  assert.ok(["cyclical", "unprofitable"].includes(r.cls.type));
+  assert.ok(r.val.intrinsic && isFinite(r.val.intrinsic.mid));
+  assert.ok(r.val.verdict && typeof r.val.verdict.label === "string");
+});
+
+// ======================================================================= Doppelzählungen
+test("Brücke: FCFF-DCF zieht die Nettoverschuldung genau einmal ab; EK-DCF addiert nur Cash", () => {
+  const k = run("KO"), ak = k.val.assumptions;
+  assert.equal(ak.useFcff, true);
+  assert.equal(ak.bridge, k.ttm.netDebt);
+  const dcf = k.val.methods.find((m) => m.key === "dcf");
+  assert.ok(near(dcf.mid, (ak.dcfBase.pv - k.ttm.netDebt) / k.shares, 1e-6));
+  const p = run("PLTR"), ap = p.val.assumptions;
+  assert.equal(ap.useFcff, false);
+  assert.ok(near(ap.bridge, -p.ttm.cashAll, 1e-6), "Schulden stecken in den Zinsen und werden nicht erneut abgezogen");
+});
+
+test("Leasingverbindlichkeiten zählen nicht als Finanzschulden (Miete steckt im operativen Cashflow)", () => {
+  const f = structuredClone(fx("KO").facts);
+  const base = run("KO");
+  f.facts["us-gaap"].OperatingLeaseLiability = { units: { USD: [{ end: base.ttm.balanceDate, val: 50e9, fy: 2026, fp: "Q3", form: "10-Q", filed: "2026-10-25" }] } };
+  const r = runWith("KO", { facts: f });
+  assert.equal(r.ttm.debt, base.ttm.debt);
+  assert.equal(r.val.assumptions.D, base.val.assumptions.D);
+  assert.ok(near(r.val.intrinsic.mid, base.val.intrinsic.mid, 1e-9));
+});
+
+test("Beteiligungen werden nicht zum DCF-Wert addiert (nur Hinweis), Holding-Regel greift bei hohem Anteil", () => {
+  const base = run("KO");
+  const add = (share) => {
+    const f = structuredClone(fx("KO").facts);
+    f.facts["us-gaap"].LongTermInvestments = { units: { USD: [{ end: base.ttm.balanceDate, val: base.ttm.assets * share, fy: 2026, fp: "Q3", form: "10-Q", filed: "2026-10-25" }] } };
+    return runWith("KO", { facts: f });
+  };
+  const small = add(0.15);
+  const d0 = base.val.methods.find((m) => m.key === "dcf").mid, d1 = small.val.methods.find((m) => m.key === "dcf").mid;
+  assert.ok(near(d0, d1, 1e-9));
+  assert.ok(small.val.assumptions.invNote && small.val.assumptions.invNote.inv >= base.ttm.assets * 0.15 - 1);
+  assert.ok(!small.cls.holding);
+  const big = add(0.4);
+  assert.ok(big.cls.holding);
+  assert.equal(big.val.verdict.label, "Nicht belastbar bewertbar");
+});
+
+test("Nicht mehr gemeldete Wertpapiere: Basisfall ohne sie, letzter Wert nur als Alternativszenario", () => {
+  const f = structuredClone(fx("NVDA").facts);
+  const g = f.facts["us-gaap"];
+  // synthetisch: Wertpapier-Tag endet vor dem letzten Bilanzstichtag (Wechsel auf firmeneigenen Tag)
+  g.AvailableForSaleSecuritiesDebtSecurities.units.USD = g.AvailableForSaleSecuritiesDebtSecurities.units.USD.filter((x) => x.end <= "2025-10-26");
+  const r = runWith("NVDA", { facts: f });
+  assert.ok(r.ttm.stInvStale, "erkannt");
+  const alt = r.val.assumptions.secAlt;
+  assert.ok(alt && alt.lastVal > 0 && near(alt.perShare, alt.lastVal / r.shares, 1e-9));
+  // Basisfall: Cash ohne Wertpapiere; das Alternativszenario verändert die Spanne nicht
+  assert.ok(near(r.ttm.cashAll, r.ttm.cash, 1));
+  assert.ok(r.val.intrinsic.low <= r.val.intrinsic.mid && r.val.intrinsic.mid <= r.val.intrinsic.high);
+  const ev = r.metrics.valuation.find((m) => m.label === "EV/EBIT");
+  assert.equal(ev.sub, "eingeschränkt");
+  assert.ok(r.dataIssues.some((s) => s.includes("Wertpapier")));
+});
+
+// ======================================================================= Fehlende Daten, Urteil
+test("Fehlende Daten: ohne Kurs, ohne Benchmark, ohne Damodaran kein Absturz und kein NaN-Urteil", () => {
+  const f = fx("KO");
+  const p = Engine.parseYahoo(f.yahoo);
+  const noBench = Engine.analyze({ ticker: "KO", facts: f.facts, submissions: f.submissions, prices: p, bench: null, rf, damo: null, settings: {} });
+  assert.ok(noBench.val.verdict && typeof noBench.val.verdict.label === "string");
+  assert.ok(["default", "regression"].includes(noBench.val.assumptions.betaKind));
+  const noPrice = Engine.analyze({ ticker: "KO", facts: f.facts, submissions: f.submissions, prices: null, bench, rf, damo, settings: {} });
+  assert.ok(noPrice.val);
+  const noRf = Engine.analyze({ ticker: "KO", facts: f.facts, submissions: f.submissions, prices: p, bench, rf: NaN, damo, settings: {} });
+  assert.ok(isFinite(noRf.val.assumptions.r));
+});
+
+test("Strukturbruch (NVDA): hist. Multiples eingeschränkt vergleichbar, kein ‚Widersprüchlich‘", () => {
+  const v = run("NVDA").val;
+  assert.ok(v.relLimit && v.relLimit.reasons.length >= 1);
+  assert.notEqual(v.verdict.label, "Widersprüchlich");
+  assert.equal(v.verdict.conflict, false);
+  // auch bei gegensätzlichem Ergebnis (hohe ERP -> innerer Wert teuer) entscheidet der innere Wert
+  const hi = runWith("NVDA", { settings: { erp: 0.08 } }).val;
+  assert.equal(hi.verdict.conflict, false);
+  assert.equal(hi.verdict.basis, "intrinsic");
+});
+
+test("Widersprüchlich nur ohne Strukturbruch (AAPL bei Kurs 150: DCF teuer, Multiples günstig)", () => {
+  const v = runWith("AAPL", { price: 150, settings: { erp: 0.04 } }).val; // feste ERP: unabhängig vom monatlichen Snapshot
+  assert.equal(v.relLimit, null);
+  assert.ok(v.verdict.opposite);
+  assert.equal(v.verdict.label, "Widersprüchlich");
+});
+
+test("Alle 14 Testunternehmen: Analyse läuft, Urteil vorhanden, nicht bewertbare Fälle klar benannt", () => {
+  for (const t of ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM"]) {
+    const r = run(t), v = r.val;
+    assert.ok(v.verdict && v.verdict.label, t);
+    if (r.blockers.length) { assert.ok(v.verdict.unreliable, t); assert.equal(r.confidence, "niedrig", t); continue; }
+    assert.ok(v.intrinsic || v.relative, t);
+    for (const m of v.methods) assert.ok(isFinite(m.low) && isFinite(m.mid) && isFinite(m.high), `${t} ${m.key}`);
+    if (isFinite(v.assumptions.tvShare)) assert.ok(Number.isFinite(v.assumptions.tvShare), t);
+    assert.ok(r.industry, `${t}: Branche zugeordnet`);
+  }
 });
