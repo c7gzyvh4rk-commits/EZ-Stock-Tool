@@ -21,7 +21,7 @@ const dm = html.match(/<script id="damodaran" type="application\/json">([\s\S]*?
 const damo = dm ? JSON.parse(dm[1]) : null;
 
 const fxDir = path.join(root, "tests", "fixtures");
-export const TICKERS = ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM"];
+export const TICKERS = ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM", "MCD"];
 const bench = Engine.parseYahoo(JSON.parse(fs.readFileSync(path.join(fxDir, "SPY.json"), "utf8")));
 const rf = Engine.parseFred(fs.readFileSync(path.join(fxDir, "DGS10.csv"), "utf8"));
 
