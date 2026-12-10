@@ -23,6 +23,21 @@ run_worker_first = ["/api"]
 #   oder:      npx wrangler secret put SEC_UA
 # Wert z. B.:  EZ-Stock-Tool vorname.nachname@example.com
 
+# Globale Begrenzung der SEC-Abrufe (5/s, Spitzen bis 10) für alle Nutzer dieses Workers:
+# ein Durable Object (SQLite-basiert, auch im kostenlosen Tarif verfügbar).
+[[durable_objects.bindings]]
+name = "SEC_GATE"
+class_name = "SecGate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SecGate"]
+
+# Optional: weitere Seiten freigeben, die /api im Browser nutzen dürfen (Standard: nur die eigene
+# Seite und lokal geöffnete Dateien „null“). Als Variable im Dashboard setzen, z. B.
+#   ALLOWED_ORIGINS = "self"                                   (nur die eigene Seite)
+#   ALLOWED_ORIGINS = "https://meine-seite.example,null"
+
 # Vorschauen für Nicht-Produktions-Branches (`npx wrangler preview`, z. B. in
 # Workers Builds). Der Block ist Pflicht, darf aber leer sein. Vorschauen erben
 # keine Produktions-Secrets: SEC_UA einmalig für alle neuen Vorschauen setzen mit

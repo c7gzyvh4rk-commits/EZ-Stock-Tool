@@ -2113,7 +2113,14 @@ const Engine = (() => {
   };
 
   async function api(url, type = "json") {
-    const r = await fetch(apiBase() + "/api?u=" + encodeURIComponent(url));
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      r = await fetch(apiBase() + "/api?u=" + encodeURIComponent(url));
+      // Globale SEC-Begrenzung des Workers: kurz warten und bis zu zweimal erneut versuchen
+      const wait = Number(r.headers.get("Retry-After"));
+      if (r.status !== 429 || attempt >= 2 || !(wait > 0 && wait <= 5)) break;
+      await new Promise((ok) => setTimeout(ok, wait * 1000));
+    }
     if (!r.ok) {
       let msg = `HTTP ${r.status} von ${new URL(url).hostname}`;
       try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) { /* keine JSON-Fehlermeldung */ }

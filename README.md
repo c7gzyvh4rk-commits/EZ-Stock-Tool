@@ -17,7 +17,12 @@ Ergebnis: Einstufung **günstig / fair / teuer / widersprüchlich** oder ausdrü
 
 ## Warum ein Cloudflare Worker?
 
-Browser dürfen SEC- und Yahoo-Daten nicht direkt abrufen (CORS), und die SEC verlangt einen User-Agent mit Kontaktangabe. Der Worker (`worker.js`, ca. 100 Zeilen) ist ein kleiner Proxy mit fester Host-Allowlist und Cache. Er liefert auch die Seite aus. Der kostenlose Cloudflare-Tarif (100.000 Anfragen/Tag) reicht weit; eine Analyse braucht ca. 6 Anfragen.
+Browser dürfen SEC- und Yahoo-Daten nicht direkt abrufen (CORS), und die SEC verlangt einen User-Agent mit Kontaktangabe. Der Worker (`worker.js`) ist ein kleiner Proxy mit fester Host-Allowlist und Cache. Er liefert auch die Seite aus. Der kostenlose Cloudflare-Tarif (100.000 Anfragen/Tag) reicht weit; eine Analyse braucht ca. 6 Anfragen.
+
+Der Endpunkt `/api` ist öffentlich. Deshalb gilt:
+
+- **Globale SEC-Grenze:** Alle Nutzer teilen sich den User-Agent aus `SEC_UA` und damit das Kontingent der SEC (höchstens 10 Anfragen/s je Absender). Ein Durable Object (`SecGate`, in `wrangler.toml` eingerichtet, auch im kostenlosen Tarif) lässt weltweit im Mittel 5 SEC-Abrufe/s durch, kurzfristig bis 10. Nur Abrufe, die nicht aus dem Cache kommen, zählen. Wer darüber liegt, wartet bis 1,5 s; danach antwortet der Worker mit **429** und `Retry-After`, und die Seite versucht es bis zu zweimal erneut. Ohne Durable Object (Variante B2) gilt dieselbe Grenze nur je Worker-Instanz.
+- **Herkunftsprüfung:** Browser-Anfragen fremder Websites werden abgewiesen (403). Erlaubt sind die eigene Seite und lokal geöffnete Dateien (`Origin: null`, Variante B2). Andere Seiten gibt die Variable `ALLOWED_ORIGINS` frei (kommagetrennt, z. B. `https://meine-seite.example,null`; `self` = nur die eigene Seite). Skripte ohne Browser-Header lassen sich so nicht aussperren; für sie gilt die SEC-Grenze.
 
 ## Einrichtung (einmalig, ca. 5 Minuten)
 
@@ -53,6 +58,8 @@ Beim letzten Befehl fragt `wrangler` nach dem Wert, z. B. `EZ-Stock-Tool max@exa
 2. „Edit code“: den Inhalt von `worker.js` einfügen und speichern.
 3. Secret `SEC_UA` setzen (siehe oben).
 4. `public/index.html` lokal im Browser öffnen, über ⚙ die Worker-URL eintragen. Die URL wird im Browser gespeichert.
+
+Ohne `wrangler.toml` gibt es hier kein Durable Object: Die SEC-Grenze gilt dann je Worker-Instanz statt global.
 
 ### Variante C: ganz ohne Cloudflare (lokal)
 
@@ -220,8 +227,9 @@ npm test
 
 Die Tests laufen ohne Netz:
 
-- `tests/engine.test.mjs` prüft die Rechen-Engine aus `public/index.html` (`<script id="engine">`) mit dem eingebetteten Damodaran-Snapshot gegen echte, gekürzte SEC- und Yahoo-Daten von 14 Unternehmen in `tests/fixtures/` (NVDA, KO, HLNE, TDG, BRK-B, INTU, DECK, F, JPM, O, INTC, PLTR, AAPL, XOM). Die Prüfungen gelten der ökonomischen Eignung (Typ, Methoden, Doppelzählungen, fehlende Daten, Rundreisen, Schutzregel), nicht Kurszielen.
+- `tests/engine.test.mjs` prüft die Rechen-Engine aus `public/index.html` (`<script id="engine">`) mit dem eingebetteten Damodaran-Snapshot gegen echte, gekürzte SEC- und Yahoo-Daten von 15 Unternehmen in `tests/fixtures/` (NVDA, KO, HLNE, TDG, BRK-B, INTU, DECK, F, JPM, O, INTC, PLTR, AAPL, XOM, MCD). Die Prüfungen gelten der ökonomischen Eignung (Typ, Methoden, Doppelzählungen, fehlende Daten, Rundreisen, Schutzregel), nicht Kurszielen.
 - `tests/damodaran.test.mjs` prüft Parser und Validierung der Damodaran-Dateien mit synthetischen Tabellen.
+- `tests/worker.test.mjs` prüft SEC-Grenze (Token-Bucket, 429/Retry-After, Durable Object), Herkunftsprüfung und Host-Allowlist des Workers ohne Netzwerk.
 
 Werkzeuge:
 
