@@ -9,6 +9,13 @@
 // "SPY" erzeugt nur die Kursdatei des Vergleichsindex.
 // TICKER=CIK erzwingt eine CIK (z. B. XOM=34088: die alte Exxon-CIK mit voller Historie,
 // seit der Holding-Umgründung 2026 zeigt die SEC-Tickerliste auf eine neue CIK mit kurzer Historie).
+//
+//   node tools/make-fixture.mjs --add-tags [TICKER ...]
+//
+// ergänzt bestehende Fixtures nur um Tags, die ihnen noch fehlen (z. B. nach einer Erweiterung der Engine).
+// Übernommen werden nur Einträge, die bis zum Abrufdatum der Fixture (Feld "fetched") eingereicht waren.
+// Kurse, Einreichungen und vorhandene Fakten bleiben unverändert, damit Vorher/Nachher-Vergleiche
+// allein die Methodik messen. Ohne Ticker werden alle Fixtures ergänzt.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +43,19 @@ const KEEP_EXTRA = [
   "OperatingLeaseLiability", "OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiabilityCurrent", "FinanceLeaseLiability",
   "MinorityInterest", "ProceedsFromIssuanceOfLongTermDebt", "RepaymentsOfLongTermDebt", "ProceedsFromRepaymentsOfShortTermDebt",
   "ProceedsFromIssuanceOfDebt", "RepaymentsOfDebt", "ProceedsFromRepaymentsOfCommercialPaper",
+  // Überleitung zum Wert je Stammaktie: langfristige Wertpapiere, Minderheiten, Vorzugsaktien, Pensionen,
+  // Zinserträge und Ausschüttungen von at-equity-Beteiligungen (bereits im Cashflow enthalten?)
+  "HeldToMaturitySecuritiesNoncurrent", "RedeemableNoncontrollingInterestEquityCarryingAmount",
+  "MinorityInterestIncludingPortionAttributableToRedeemableNoncontrollingInterest",
+  "PreferredStockValue", "PreferredStockValueOutstanding", "PreferredStockIncludingAdditionalPaidInCapital",
+  "PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount", "PreferredStockLiquidationPreferenceValue",
+  "DividendsPreferredStock", "DividendsPreferredStockCash", "PreferredStockDividendsIncomeStatementImpact",
+  "NetIncomeLossAvailableToCommonStockholdersBasic", "NetIncomeLossAttributableToNoncontrollingInterest",
+  "DefinedBenefitPlanFundedStatusOfPlan", "DefinedBenefitPensionPlanLiabilitiesNoncurrent",
+  "PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent", "LiabilityDefinedBenefitPlanNoncurrent",
+  "InvestmentIncomeInterest", "InvestmentIncomeInterestAndDividend",
+  "EquityMethodInvestmentDividendsOrDistributions", "ProceedsFromEquityMethodInvestmentDividendsOrDistributions",
+  "AmortizationOfIntangibleAssets",
 ];
 const TAGS = new Set([...(engine.match(/"[A-Z][A-Za-z0-9]{3,}"/g) || []).map((s) => s.slice(1, -1)), ...KEEP_EXTRA]);
 
@@ -85,7 +105,38 @@ async function cikFor(t) {
   return tickerMap.get(t) || tickerMap.get(t.replace(/-/g, ".")) || tickerMap.get(t.replace(/\./g, "-"));
 }
 
-for (const raw of process.argv.slice(2)) {
+const argv = process.argv.slice(2);
+if (argv[0] === "--add-tags") {
+  const want = argv.slice(1).map((t) => t.toUpperCase());
+  const files = fs.readdirSync(outDir).filter((f) => f.endsWith(".json") && f !== "SPY.json")
+    .filter((f) => !want.length || want.includes(f.replace(/\.json$/, "")));
+  for (const file of files) {
+    const p = path.join(outDir, file);
+    const fx = JSON.parse(fs.readFileSync(p, "utf8"));
+    const cutoff = fx.fetched;
+    if (!cutoff || !fx.facts || !fx.facts.cik) { console.error(`${file}: kein Abrufdatum oder keine CIK – übersprungen`); process.exitCode = 1; continue; }
+    const cik = String(fx.facts.cik).padStart(10, "0");
+    const full = await get(`https://data.sec.gov/api/xbrl/companyfacts/CIK${cik}.json`);
+    const have = fx.facts.facts["us-gaap"] || (fx.facts.facts["us-gaap"] = {});
+    const added = [];
+    for (const [tag, v] of Object.entries((full.facts && full.facts["us-gaap"]) || {})) {
+      if (!TAGS.has(tag) || have[tag]) continue;
+      const units = {};
+      for (const [u, arr] of Object.entries(v.units || {})) {
+        const keep = arr.filter((e) => e.filed && e.filed <= cutoff)
+          .map(({ start, end, val, filed, form }) => (start ? { start, end, val, filed, form } : { end, val, filed, form }));
+        if (keep.length) units[u] = keep;
+      }
+      if (Object.keys(units).length) { have[tag] = { units }; added.push(tag); }
+    }
+    fs.writeFileSync(p, JSON.stringify(fx));
+    console.log(`${file}: ${added.length ? added.join(", ") : "keine neuen Tags"} (Stand bis ${cutoff})`);
+    await new Promise((res) => setTimeout(res, 250)); // SEC schonen
+  }
+  process.exit();
+}
+
+for (const raw of argv) {
   const [t, cikArg] = raw.toUpperCase().split("=");
   if (t === "SPY") {
     fs.writeFileSync(path.join(outDir, "SPY.json"), JSON.stringify(await yahoo("SPY")));
