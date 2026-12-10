@@ -200,6 +200,91 @@ test("Zinspfad: konstanter Satz = klassische Formel; Pfad = kumuliertes Produkt 
   assert.ok(near(Engine.pvFlows(flows, { r: 0.09, rT: 0.09 }, gT).pv, classic, 1e-9));
 });
 
+test("Endwert (Werttreiber): geschlossene Formel, RONIC = rT ergibt NOPAT/rT, RONIC → ∞ = Gordon auf NOPAT", () => {
+  const flows = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+  const r = 0.09, g = 0.025, nopatNext = 30, df = 1.09 ** 10;
+  const leg = Engine.pvFlows(flows, r, g);
+  // RONIC = rT: Endwert = NOPAT_{N+1} / rT
+  const a = Engine.pvFlows(flows, r, g, false, { nopatNext, ronic: "rT" });
+  assert.ok(near(a.pvTV, nopatNext / r / df, 1e-9));
+  assert.ok(near(a.pvExplicit, leg.pvExplicit, 1e-12), "Jahre 1–10 unverändert");
+  // allgemeine Form NOPAT × (1 − g/RONIC)/(r − g)
+  const b = Engine.pvFlows(flows, r, g, false, { nopatNext, ronic: 0.2 });
+  assert.ok(near(b.pvTV, nopatNext * (1 - g / 0.2) / (r - g) / df, 1e-9));
+  // RONIC → ∞: Gordon-Modell auf NOPAT (keine Reinvestition nötig)
+  const c = Engine.pvFlows(flows, r, g, false, { nopatNext, ronic: Infinity });
+  assert.ok(near(c.pvTV, nopatNext / (r - g) / df, 1e-9));
+  assert.ok(near(Engine.pvFlows(flows, r, g, false, { nopatNext, ronic: 1e12 }).pv, c.pv, 1e-6));
+  // Zinspfad: RONIC = Terminal-Satz rT, nicht der Satz der Jahre 1–5
+  const p = Engine.pvFlows(flows, { r: 0.11, rT: 0.08 }, g, false, { nopatNext, ronic: "rT" });
+  assert.ok(near(p.ronic, 0.08, 1e-12) && near(p.cfT / (0.08 - g), nopatNext / 0.08, 1e-9));
+  // NOPAT ≤ 0 -> Endwert 0; RONIC ≤ gT -> kein Endwert
+  assert.equal(Engine.pvFlows(flows, r, g, false, { nopatNext: -5, ronic: "rT" }).pvTV, 0);
+  const low = Engine.pvFlows(flows, r, g, false, { nopatNext, ronic: 0.02 });
+  assert.ok(low.ronicLow && Number.isNaN(low.pv));
+});
+
+test("Endwert: gPath getrennt von gT; ohne Optionen identisch mit der bisherigen Rechnung", () => {
+  const disc = { r: 0.1, rT: 0.085 };
+  const old = Engine.dcfFcf(100, 0.12, 0.025, disc);
+  assert.ok(near(Engine.dcfFcf(100, 0.12, 0.025, disc, 10, { gPath: 0.025 }).pv, old.pv, 1e-9));
+  // anderes ewiges Wachstum bei festem Pfad: Jahre 1–10 unverändert, nur der Endwert ändert sich
+  const fixed = Engine.dcfFcf(100, 0.12, 0.035, disc, 10, { gPath: 0.025 });
+  assert.ok(near(fixed.pvExplicit, old.pvExplicit, 1e-9) && fixed.pvTV > old.pvTV);
+  // ohne gPath verschiebt gT auch die Jahre 1–10 (bisheriges Verhalten)
+  assert.ok(Engine.dcfFcf(100, 0.12, 0.035, disc).pvExplicit > old.pvExplicit);
+  // Umsatzpfad: NOPAT-Marge auf den Umsatz in Jahr N+1
+  const rv = Engine.dcfRevenue(1000, 0.2, 0.025, 0.1, 0.2, disc, 5, 10, { tv: { nopatM: 0.25, ronic: "rT" } });
+  let df = 1; for (let t = 1; t <= 10; t++) df *= 1 + Engine.rateAt(disc, t, 10);
+  assert.ok(near(rv.pvTV, rv.revEnd * 1.025 * 0.25 / 0.085 / df, 1e-9));
+});
+
+test("Endwert in der Bewertung: RONIC = rT, NOPAT-Marge nach bisheriger Definition, INTU ≈ 472 $", () => {
+  const intu = run("INTU");
+  const m = intu.val.methods.find((x) => x.key === "dcfRev");
+  assert.ok(near(m.mid, 472, 5), `INTU ${m.mid}`);
+  // keine neue Margenregel: Marge wie im bisherigen RONIC-Check
+  const k = run("KO"), ka = k.val.assumptions;
+  assert.equal(ka.tv.mode, "valueDriver");
+  assert.ok(near(ka.tv.margin, k.ttm.opMargin * (1 - k.ttm.taxRate), 1e-12), "Qualität: TTM-Marge nach Steuern");
+  const x = run("XOM"), xa = x.val.assumptions;
+  const med10 = Engine.quantile(x.years.slice(-10).map((y) => y.opMargin).filter(Engine.isNum), 0.5);
+  assert.ok(near(xa.tv.margin, med10 * (1 - x.ttm.taxRate), 1e-12), "Zykliker: 10J-Median-Marge");
+  const p = run("PLTR"), pa = p.val.assumptions;
+  assert.equal(pa.useFcff, false);
+  assert.equal(pa.tv.label, "Gewinn");
+  assert.ok(near(pa.tv.margin, p.ttm.netMargin, 1e-12), "Eigenkapitalebene: Gewinnmarge");
+  // Basisszenario: Endwert = NOPAT_{N+1}/rT (KO: konstanter Satz)
+  const b = ka.dcfBase;
+  assert.ok(near(b.cfT / (ka.rT - ka.gT), b.nopatNext / ka.rT, 1e-6 * b.nopatNext));
+  // bisherige Formel liefert den Wert vor Schritt 3 (Rechenweg unverändert verfügbar)
+  const leg = Engine.dcfFcf(ka.cfNorm, ka.scen.base.g, ka.gT, ka.disc);
+  const legCell = k.val.sens.tv.rows.find((r) => near(r.gT, 0.025, 1e-12)).legacy.v;
+  assert.ok(near(legCell, (leg.pv - ka.bridge) / k.shares, 1e-9));
+});
+
+test("Sensitivität C: ewiges Wachstum × Endwert-Annahme, Jahre 1–10 getrennt vom Endwert", () => {
+  for (const t of ["KO", "INTU", "NVDA"]) {
+    const r = run(t), C = r.val.sens.tv, A = r.val.assumptions;
+    assert.deepEqual(C.rows.map((x) => x.gT), [0.015, 0.025, 0.035]);
+    const mid = r.val.methods.find((m) => m.key === "dcf" || m.key === "dcfRev").mid;
+    const base = C.rows[1];
+    assert.ok(near(base.base.v, mid, 1e-9), `${t}: Basiszelle = DCF-Basiswert`);
+    assert.ok(near(base.path.v, mid, 1e-9), `${t}: Pfadende = 2,5 % ist der Basisfall`);
+    // fester Pfad: Jahre 1–10 in allen Zeilen gleich; „Pfadende = g“ verschiebt sie
+    assert.ok(C.rows.every((x) => near(x.base.ex, base.base.ex, 1e-9) && near(x.legacy.ex, base.base.ex, 1e-9)));
+    assert.ok(C.rows[2].path.ex > base.base.ex && C.rows[0].path.ex < base.base.ex);
+    // RONIC = rT: Endwert hängt kaum von g ab (nur über NOPAT_{N+1} = NOPAT_N × (1 + g))
+    assert.ok(Math.abs(C.rows[2].base.tv / C.rows[0].base.tv - 1.035 / 1.015) < 1e-9);
+    // bisherige Formel reagiert deutlich stärker auf g
+    assert.ok(C.rows[2].legacy.tv / C.rows[0].legacy.tv > C.rows[2].base.tv / C.rows[0].base.tv);
+    assert.equal(C.histLabel, A.useFcff ? "ROIC" : "ROE");
+  }
+  // Zeilen nur unter rT und höchstens rf
+  const lowRf = runWith("KO", { rfx: 0.03 });
+  assert.ok(lowRf.val.sens.tv.rows.every((x) => x.gT <= 0.03 + 1e-12));
+});
+
 test("Schutzregel: nur der Terminal-Satz muss über gT liegen; sonst kein Endwert, keine Anhebung", () => {
   const flows = new Array(10).fill(100);
   // expliziter Satz unter gT ist zulässig, solange rT > gT
@@ -229,14 +314,21 @@ test("Endwert-Anteil: > 100 % bei negativen Cashflows möglich, bei operativem W
   assert.ok(k > 0);
 });
 
+// Operativer Barwert des primären DCF unabhängig von der Engine-Bewertung nachgerechnet
+// (Endwert mit RONIC = Terminal-Satz und der NOPAT- bzw. Gewinnmarge aus den Annahmen)
+function pvOf(r, g0, disc) {
+  const a = r.val.assumptions;
+  return a.m0 !== undefined
+    ? Engine.dcfRevenue(r.ttm.revenue, g0, a.gT, a.m0, a.mT, disc, a.ramp, 10, { tv: { nopatM: a.tv.margin, ronic: "rT" } }).pv
+    : Engine.dcfFcf(a.cfNorm, g0, a.gT, disc, 10, { tv: { nopat0: a.normRev * a.tv.margin, ronic: "rT" } }).pv;
+}
+
 test("Reverse-DCF mit dynamischem Zinspfad: Rundreise (NVDA) und konstanter Satz (KO)", () => {
   for (const t of ["NVDA", "KO"]) {
     const r = run(t), v = r.val, a = v.assumptions, imp = v.implied;
     assert.ok(imp && !imp.unsolved && isFinite(imp.g0), t);
     const target = v.mcap + a.bridge;
-    const pv = imp.kind === "rev"
-      ? Engine.dcfRevenue(r.ttm.revenue, imp.g0, a.gT, a.m0, a.mT, a.disc, a.ramp).pv
-      : Engine.dcfFcf(a.cfNorm, imp.g0, a.gT, a.disc).pv;
+    const pv = pvOf(r, imp.g0, a.disc);
     assert.ok(Math.abs(pv / target - 1) < 1e-3, `${t}: ${pv} vs ${target}`);
   }
   // NVDA ist ein Wachstumstyp mit Pfad, KO behält konstanten Satz
@@ -249,9 +341,7 @@ test("Reverse-WACC: Rundreise, äquivalenter konstanter Satz und nicht lösbare 
     const r = run(t), v = r.val, a = v.assumptions, ir = v.impliedR;
     assert.equal(ir.status, "ok", t);
     assert.ok(ir.r > a.gT, `${t}: Lösung über gT`);
-    const raw = (c) => (a.dcfBase && a.m0 !== undefined
-      ? Engine.dcfRevenue(r.ttm.revenue, a.scen.base.g, a.gT, a.m0, a.mT, c, a.ramp).pv
-      : Engine.dcfFcf(a.cfNorm, a.scen.base.g, a.gT, c).pv);
+    const raw = (c) => pvOf(r, a.scen.base.g, c);
     assert.ok(Math.abs(raw(ir.r) / ir.target - 1) < 1e-3, `${t} Rundreise`);
     // äquivalenter konstanter Satz liefert denselben Wert wie der Zinspfad
     assert.ok(Math.abs(raw(ir.rEq) / a.dcfBase.pv - 1) < 1e-6, `${t} rEq`);
@@ -547,7 +637,7 @@ test("Minderheiten (INTC): 16,6 Mrd. $ werden abgezogen, auch im EV und in der R
   // Reverse-DCF: das eingepreiste Wachstum reproduziert den Börsenwert inkl. Ansprüchen
   const imp = r.val.implied;
   assert.ok(imp && !imp.unsolved);
-  const pv = Engine.dcfFcf(imp.base0, imp.g0, A.gT, A.disc).pv;
+  const pv = pvOf(r, imp.g0, A.disc);
   assert.ok(near(pv - A.bridge, r.val.mcap, 1e-6 * r.val.mcap));
   // Pensionssaldo: nur zum Geschäftsjahresende gemeldet, ≤ 380 Tage alt -> übernommen (nach Steuern)
   assert.equal(r.ttm.src.pensionFunded.end, "2025-12-27");
@@ -704,8 +794,9 @@ const CAPEX_TAGS = ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcq
   "PaymentsToAcquireOtherPropertyPlantAndEquipment", "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets"];
 
 test("Capex unbekannt (INTU, KO): kein freier Cashflow, kein FCF-Modell, Konfidenz sinkt, Hinweis sichtbar", () => {
+  const RANK = { niedrig: 0, mittel: 1, hoch: 2 };
   for (const t of ["INTU", "KO"]) {
-    assert.equal(run(t).confidence, "hoch", `${t}: Ausgangslage`);
+    const conf0 = run(t).confidence;
     const f = structuredClone(fx(t).facts);
     for (const k of CAPEX_TAGS) delete f.facts["us-gaap"][k];
     const r = runWith(t, { facts: f });
@@ -717,6 +808,8 @@ test("Capex unbekannt (INTU, KO): kein freier Cashflow, kein FCF-Modell, Konfide
     assert.match(r.val.assumptions.dcfInvalid, /Capex/);
     assert.ok(r.dataIssues.some((s) => s.startsWith("Capex im TTM nicht gefunden")));
     assert.notEqual(r.confidence, "hoch");
+    // nicht höher als mit Capex (der Abzug für widersprüchliche Methoden entfällt ohne DCF, der Capex-Abzug kommt hinzu)
+    assert.ok(RANK[r.confidence] <= RANK[conf0], `${t}: Konfidenz steigt nicht (${conf0} -> ${r.confidence})`);
     const fy = r.metrics.valuation.find((m) => m.label === "FCF-Rendite (nach SBC)");
     assert.ok(!Engine.isNum(fy.value));
     assert.equal(fy.sub, "Capex unbekannt");
