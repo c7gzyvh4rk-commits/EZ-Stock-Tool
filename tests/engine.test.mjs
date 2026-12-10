@@ -524,6 +524,52 @@ test("Beteiligungen werden nicht zum DCF-Wert addiert (nur Hinweis), Holding-Reg
   assert.equal(big.val.verdict.label, "Nicht belastbar bewertbar");
 });
 
+test("Wertpapiere (AAPL): langfristige Anleihen zählen zur Liquidität, nicht zu den Beteiligungen", () => {
+  const r = run("AAPL");
+  assert.ok(near(r.ttm.ltSec, 80.21e9, 0.01e9), "MarketableSecuritiesNoncurrent übernommen");
+  assert.equal(r.ttm.ltSecUsed, r.ttm.ltSec);
+  assert.ok(near(r.ttm.netDebt, -56.8e9, 0.1e9), "Nettoliquidität statt Nettoschulden");
+  assert.ok(!r.cls.holding);
+  // Regression: Nach der früheren Regel hätten die Anleihen allein 2018–2024 die Holding-Sperre ausgelöst
+  const sicI = Engine.sicInfo(r.sic);
+  const old = r.years.filter((y) => y.end >= "2018" && y.end < "2025");
+  assert.equal(old.length, 7);
+  for (const y of old) {
+    assert.ok(y.ltSec / y.assets > 0.25, `${y.end}: Anleihen > 25 % der Bilanzsumme (Vorbedingung)`);
+    const c = Engine.classify({ years: r.years.filter((z) => z.end <= y.end), ttm: y, sicI, industry: r.industry });
+    assert.equal(c.holding, null, `${y.end}: keine Beteiligungsholding`);
+  }
+});
+
+test("Wertpapiere: Überlappungen werden nicht doppelt gezählt, nur US-Dollar-Werte übernommen", () => {
+  // NVDA meldet kurzfristige Wertpapiere über den Gesamt-Tag (kurz- + langfristig): langfristige nicht zusätzlich addieren
+  const base = run("NVDA");
+  assert.equal(base.ttm.stInvTag, "AvailableForSaleSecuritiesDebtSecurities");
+  const f = structuredClone(fx("NVDA").facts);
+  f.facts["us-gaap"].MarketableSecuritiesNoncurrent = { units: { USD: [{ end: base.ttm.balanceDate, val: 10e9, fy: 2027, fp: "Q2", form: "10-Q", filed: "2026-08-27" }] } };
+  const r = runWith("NVDA", { facts: f });
+  assert.equal(r.ttm.ltSec, 10e9);
+  assert.equal(r.ttm.ltSecUsed, 0);
+  assert.ok(near(r.ttm.cashAll, base.ttm.cashAll, 1));
+  // LongTermInvestments enthält die langfristigen Wertpapiere: für die Holding-Prüfung zählt nur die Differenz
+  // INTC meldet kurzfristige Wertpapiere über einen reinen Kurzfrist-Tag: langfristige kommen hinzu
+  const k = run("INTC"), A = k.ttm.assets;
+  assert.equal(k.ttm.stInvTag, "AvailableForSaleSecuritiesDebtSecuritiesCurrent");
+  const entry = (val) => ({ end: k.ttm.balanceDate, val, fy: 2026, fp: "Q3", form: "10-Q", filed: "2026-10-30" });
+  const g = structuredClone(fx("INTC").facts);
+  g.facts["us-gaap"].LongTermInvestments = { units: { USD: [entry(0.4 * A)] } };
+  g.facts["us-gaap"].MarketableSecuritiesNoncurrent = { units: { USD: [entry(0.35 * A)] } };
+  const o = runWith("INTC", { facts: g });
+  assert.ok(!o.cls.holding, "Anleihen in LongTermInvestments lösen keine Holding-Sperre aus");
+  assert.ok(near(o.ttm.cashAll - k.ttm.cashAll, 0.35 * A, 1));
+  // Einheit: Werte in anderer Währung als USD werden nicht übernommen
+  const h = structuredClone(fx("INTC").facts);
+  h.facts["us-gaap"].MarketableSecuritiesNoncurrent = { units: { EUR: [entry(5e9)] } };
+  const u = runWith("INTC", { facts: h });
+  assert.ok(!Engine.isNum(u.ttm.ltSec));
+  assert.ok(near(u.ttm.cashAll, k.ttm.cashAll, 1));
+});
+
 test("Nicht mehr gemeldete Wertpapiere: Basisfall ohne sie, letzter Wert nur als Alternativszenario", () => {
   const f = structuredClone(fx("NVDA").facts);
   const g = f.facts["us-gaap"];

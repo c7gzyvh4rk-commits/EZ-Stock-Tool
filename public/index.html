@@ -297,16 +297,23 @@ const Engine = (() => {
     insReserves: ["LiabilityForUnpaidClaimsAndClaimsAdjustmentExpense", "LiabilityForFuturePolicyBenefits"],
     finRec: ["FinancingReceivableExcludingAccruedInterestAfterAllowanceForCreditLoss", "LoansAndLeasesReceivableNetReportedAmount"],
     loansCur: ["NotesAndLoansReceivableNetCurrent"], loansNonCur: ["NotesAndLoansReceivableNetNoncurrent"],
+    // Langfristige liquide Wertpapiere (meist Anleihen): gehören zur Liquidität, nicht zu den Beteiligungen
+    ltSec: ["MarketableSecuritiesNoncurrent", "AvailableForSaleSecuritiesDebtSecuritiesNoncurrent", "HeldToMaturitySecuritiesNoncurrent"],
     // Beteiligungen (nicht operatives Vermögen; fließen nicht in den Wert ein, nur als Hinweis bzw. Holding-Erkennung)
     eqSec: ["EquitySecuritiesFvNi", "EquitySecuritiesFvNiCurrentAndNoncurrent"],
     eqMethod: ["EquityMethodInvestments"],
-    ltInv: ["LongTermInvestments", "MarketableSecuritiesNoncurrent"],
+    ltInv: ["LongTermInvestments"],
   };
+  // Tags, die kurz- UND langfristige Wertpapiere zusammen enthalten: kommt stInv aus einem davon, wird ltSec nicht zusätzlich addiert
+  const SEC_TOTAL_TAGS = new Set(["AvailableForSaleSecuritiesDebtSecurities"]);
+  // Bilanzposten, die nur in US-Dollar übernommen werden (Prüfregel Einheit)
+  const STRICT_USD = new Set(["ltSec"]);
   const PER_SHARE = { eps: -1, dps: -1, sharesDil: 1, sharesOut: 1 };
 
-  function unitEntries(facts, tag) {
+  function unitEntries(facts, tag, strictUnit) {
     const f = facts && facts.facts && facts.facts["us-gaap"] && facts.facts["us-gaap"][tag];
     if (!f || !f.units) return [];
+    if (strictUnit) return f.units[strictUnit] || [];
     const k = ["USD", "USD/shares", "shares"].find((k) => f.units[k]) || Object.keys(f.units)[0];
     return f.units[k] || [];
   }
@@ -405,10 +412,10 @@ const Engine = (() => {
     }
     return { map: merge(per, mode), per };
   }
-  function instSeries(facts, tags, shareRefs) {
+  function instSeries(facts, tags, shareRefs, strictUnit) {
     const per = [];
     for (const tag of tags) {
-      const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag);
+      const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag, strictUnit);
       const map = instMap(ents); if (map.size) per.push({ tag, map });
     }
     return { map: merge(per, "prio"), per };
@@ -493,7 +500,7 @@ const Engine = (() => {
     const F = {}, I = {};
     const shareRefs = shareScaleRefs(facts);
     for (const [k, tags] of Object.entries(FLOW)) F[k] = flowSeries(facts, tags, k, k === "sharesDil" ? shareRefs : null);
-    for (const [k, tags] of Object.entries(INST)) I[k] = instSeries(facts, tags, k === "sharesOut" ? shareRefs : null);
+    for (const [k, tags] of Object.entries(INST)) I[k] = instSeries(facts, tags, k === "sharesOut" ? shareRefs : null, STRICT_USD.has(k) ? "USD" : null);
 
     // Geschäftsjahresenden aus Umsatz, Gewinn und Cashflow (Lücken einzelner Tags überbrücken)
     let ends = [...new Set([...F.revenue.map.keys(), ...F.netIncome.map.keys(), ...F.ocf.map.keys()])].sort();
@@ -525,8 +532,10 @@ const Engine = (() => {
     const rec = (end, flow, instEnd) => {
       const r = { end };
       for (const k of Object.keys(FLOW)) r[k] = flow(k);
-      for (const k of ["assets", "assetsCur", "liabCur", "liab", "cash", "stInv", "equity", "equityTotal", "goodwill", "intangibles", "retained", "sharesOut",
+      for (const k of ["assets", "assetsCur", "liabCur", "liab", "cash", "stInv", "ltSec", "equity", "equityTotal", "goodwill", "intangibles", "retained", "sharesOut",
         "deposits", "insReserves", "finRec", "loansCur", "loansNonCur", "eqSec", "eqMethod", "ltInv"]) r[k] = instAt(k, instEnd);
+      const st = getNear(I.stInv.map, instEnd, 10);
+      r.stInvTag = st ? st.tag : null;
       const d = debtAt(instEnd); r.debt = d.val; r.debtKnown = d.known; r.debtProxy = !!d.proxy;
       return r;
     };
@@ -555,12 +564,18 @@ const Engine = (() => {
     ttm.dps = years.length ? years[years.length - 1].dps : NaN;
     ttm.isTTM = true;
     ttm.balanceDate = balEnd;
-    // Wertpapiere: Tag endet vor dem Bilanzstichtag (z. B. Wechsel auf einen firmeneigenen Tag) -> Nettoverschuldung zu hoch
-    const stLast = maxEnd(I.stInv.map);
-    if (stLast && !isNum(ttm.stInv)) {
-      const gap = days(stLast, balEnd), lv = I.stInv.map.get(stLast).val;
-      if (gap > 200 && gap <= 730 && lv > 0) ttm.stInvStale = { since: stLast, lastVal: lv };
+    // Wertpapiere: Tag endet vor dem Bilanzstichtag (z. B. Wechsel auf einen firmeneigenen Tag) -> Nettoverschuldung zu hoch.
+    // Kurz- und langfristige Wertpapiere werden getrennt geprüft und in einem Hinweis zusammengefasst.
+    const staleParts = [];
+    for (const k of ["stInv", "ltSec"]) {
+      const last = maxEnd(I[k].map);
+      if (!last || isNum(ttm[k])) continue;
+      const gap = days(last, balEnd), e = I[k].map.get(last);
+      // ein Gesamt-Tag (kurz- + langfristig) zählt nur einmal
+      if (k === "ltSec" && staleParts.some((p) => SEC_TOTAL_TAGS.has(p.tag))) continue;
+      if (gap > 200 && gap <= 730 && e.val > 0) staleParts.push({ key: k, since: last, lastVal: e.val, tag: e.tag });
     }
+    if (staleParts.length) ttm.stInvStale = { since: staleParts.map((p) => p.since).sort()[0], lastVal: sum(staleParts.map((p) => p.lastVal)), parts: staleParts };
 
     // Aktuelle Aktienanzahl (Deckblatt, dei)
     let sharesNow = NaN, sharesNowDate = null;
@@ -606,7 +621,11 @@ const Engine = (() => {
     r.ebitda = isNum(r.ebit) ? r.ebit + nz(r.da) : NaN;
     r.fcf = isNum(r.ocf) ? r.ocf - nz(r.capex) : NaN;
     r.fcfAdj = isNum(r.fcf) ? r.fcf - nz(r.sbc) : NaN;
-    r.cashAll = nz(r.cash) + nz(r.stInv);
+    // Liquidität: Cash + kurzfristige + langfristige liquide Wertpapiere. Stammt der kurzfristige Wert aus einem
+    // Gesamt-Tag (kurz- und langfristig zusammen), sind die langfristigen schon enthalten (Überlappung).
+    r.secTotalTag = !!(r.stInvTag && SEC_TOTAL_TAGS.has(r.stInvTag));
+    r.ltSecUsed = r.secTotalTag ? 0 : nz(r.ltSec);
+    r.cashAll = nz(r.cash) + nz(r.stInv) + r.ltSecUsed;
     r.netDebt = nz(r.debt) - r.cashAll;
     if (!isNum(r.liab) && isNum(r.assets) && isNum(r.equityTotal)) r.liab = r.assets - r.equityTotal;
     const tr = div(r.tax, r.pretax);
@@ -632,6 +651,15 @@ const Engine = (() => {
     if (!isNum(r.eps) && isNum(r.netIncome) && r.sharesDil > 0) r.eps = r.netIncome / r.sharesDil;
     if (!isNum(r.dps) && isNum(r.dividends) && r.sharesDil > 0) r.dps = r.dividends / r.sharesDil;
     return r;
+  }
+
+  // Beteiligungen (Holding-Erkennung, Hinweis): Aktienbeteiligungen + at-equity oder langfristige Investments,
+  // jeweils ohne liquide Wertpapiere. Ist LongTermInvestments mindestens so groß wie die am selben Stichtag
+  // gemeldeten langfristigen Wertpapiere, gelten diese als darin enthalten und werden abgezogen.
+  function investmentsOf(r) {
+    const eq = nz(r.eqSec) + nz(r.eqMethod);
+    const lt = isNum(r.ltInv) && isNum(r.ltSec) && r.ltInv >= r.ltSec ? r.ltInv - r.ltSec : nz(r.ltInv);
+    return Math.max(lt, eq);
   }
 
   // Fehlende Capex (z. B. firmeneigene Tags) über die mittlere Capex-Quote schätzen
@@ -796,7 +824,7 @@ const Engine = (() => {
       finSub.lev = lev; finSub.dep = dep; finSub.insR = insR;
     }
     // Beteiligungsholding / Mischkonzern: große Beteiligungen relativ zur Bilanz -> keine belastbare Standardbewertung
-    const inv = Math.max(nz(ttm.ltInv), nz(ttm.eqSec) + nz(ttm.eqMethod));
+    const inv = investmentsOf(ttm);
     const invShare = div(inv, ttm.assets);
     const holding = invShare > 0.25 || (indName === "Diversified" && invShare > 0.1) ? { inv, invShare } : null;
     // Finanzierungstochter (z. B. Absatzfinanzierung): Kredite an Kunden > 20 % der Bilanz bei einem Nicht-Finanzwert
@@ -1272,7 +1300,7 @@ const Engine = (() => {
     // --- Alternativszenario: nicht mehr gemeldete Wertpapiere (kein Ober-/Untergrenze, nur "falls Bestand unverändert")
     if (ttm.stInvStale && shares > 0) assumptions.secAlt = { lastVal: ttm.stInvStale.lastVal, since: ttm.stInvStale.since, perShare: ttm.stInvStale.lastVal / shares };
     // Beteiligungen: nicht im Wert enthalten (nur Hinweis, wenn wesentlich)
-    const inv = Math.max(nz(ttm.ltInv), nz(ttm.eqSec) + nz(ttm.eqMethod));
+    const inv = investmentsOf(ttm);
     if (inv > 0 && mcap > 0 && inv / mcap > 0.05) assumptions.invNote = { inv, share: inv / mcap };
 
     // --- Urteil: primär nach innerem Wert; widersprechen sich innerer Wert und Multiples, wird das ausgewiesen
