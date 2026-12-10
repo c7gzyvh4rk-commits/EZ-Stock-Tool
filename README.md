@@ -130,14 +130,20 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 - **rT ist ein echter WACC:** rT = (1 − wD) × (rf + βT × ERP) + wD × rd × (1 − 25 %), mit Zielverschuldung = D/E der Branche (Damodaran). βT = 1 als Standard (konfigurierbar), alternativ das langfristige Branchenbeta (βU der Branche, neu verschuldet mit Branchen-D/E). Bei Bewertung auf Eigenkapitalebene ist rT = rf + βT × ERP. Je nach Ausgangslage kann rT unter **oder über** r liegen.
 - **Abzinsung** mit dem kumulierten Produkt der Jahresfaktoren ∏(1 + r_t). Bei konstantem Satz ergibt das exakt die klassische Formel (Regressionstest).
 - **Schutzregel:** Nur der Terminal-Satz muss über dem ewigen Wachstum (2,5 %) liegen. Ist rT ≤ gT, gibt es keinen Endwert und damit **keinen DCF**. Der Satz wird nicht angehoben, und die Begründung steht auf der Seite. Liegt rT weniger als 2 Prozentpunkte über gT, erscheint eine deutliche Sensitivitätswarnung und die Konfidenz sinkt. Für den Satz der expliziten Phase gibt es keine Einschränkung.
-- **Brücke zum Eigenkapital, ohne Doppelzählung:** FCFF (vor Zinsen) mit WACC → minus Nettoverschuldung (Schulden − Cash − Wertpapiere). Cashflow nach Zinsen mit Eigenkapitalkosten (Finanzwerte, REITs, geschätzte Schulden, Finanzierungstochter) → plus Cash und Wertpapiere; die Schulden sind dort über die Zinsen schon berücksichtigt.
+- **Überleitung zum Wert je Stammaktie, ohne Doppelzählung:** FCFF (vor Zinsen) mit WACC → minus Nettoverschuldung (Schulden − Cash − Wertpapiere). Cashflow nach Zinsen mit Eigenkapitalkosten (Finanzwerte, REITs, geschätzte Schulden, Finanzierungstochter) → plus Cash und Wertpapiere; die Schulden sind dort über die Zinsen schon berücksichtigt. In beiden Fällen werden außerdem abgezogen:
+  - **Minderheitsanteile** (Gesamtwert, sonst Minderheiten + kündbare Minderheiten),
+  - **Vorzugsaktien zum Bilanzbuchwert** (die Liquidationspräferenz wird nur angezeigt),
+  - **Pensionsdefizit nach Steuern** (aus dem Finanzierungsstatus, sonst der Pensionsverbindlichkeit). Nicht abgezogen, wo die Schulden über die langfristigen Verbindlichkeiten genähert sind: Dort steckt die Pension schon drin.
+  - **At-equity-Beteiligungen** werden nur addiert, wenn ihre Ausschüttungen gemeldet sind; diese Ausschüttungen werden dann aus der Cashflow-Basis herausgerechnet. Ebenso die **Zinserträge** (nach Steuern), weil Cash und Wertpapiere addiert werden.
+  - **Prüfregel je Posten:** nur USD; Stichtag ±10 Tage zum Bilanzstichtag (Pensionen als Jahreswert höchstens 380 Tage alt); ein älterer Wert ≠ 0 wird nur gemeldet, nicht übernommen; Überlappungen und bereits im Cashflow enthaltene Erträge werden ausgeschlossen. Die Tabelle „Überleitung“ nennt je Zeile Tag und Stichtag.
 - **Endwert-Anteil** am operativen Wert wird angezeigt. Er kann bei negativen Cashflows in der expliziten Phase über 100 % liegen; bei einem operativen Wert von 0 ist er nicht definiert („–“). Über 80 % erscheint ein Risiko-Hinweis.
-- **Konsistenz g = RONIC × Reinvestitionsquote:** Aus Endwert-Marge und NOPAT-Marge werden die implizite Reinvestitionsquote und der implizite RONIC angezeigt. Ohne Reinvestition unterstellt der Endwert Wachstum „gratis“. Das kann bei Abschreibungen auf erworbene immaterielle Werte oder Working-Capital-Effekten legitim sein, ist aber zu prüfen. Die volle Verknüpfung folgt später.
+- **Endwert nach der Werttreiber-Formel:** Endwert = NOPAT im Jahr 11 × (1 − g/RONIC)/(rT − g). Basis ist **RONIC = rT** (Rendite auf Neuinvestitionen = Kapitalkosten): Wachstum nach Jahr 10 schafft dann keinen zusätzlichen Wert, der Endwert ist NOPAT₁₁/rT. Die NOPAT-Marge ist die aktuelle operative Marge nach Steuern (Zykliker: 10J-Median, zyklisches Wachstum: 5J-Median, unprofitabel: Zielmarge des Modells); auf Eigenkapitalebene die Gewinnmarge. Eine neue optimistische Margenregel gibt es nicht. Ohne ermittelbare Marge gilt die bisherige Formel Cashflow × (1 + g)/(r − g); deren implizite RONIC wird angezeigt.
 
 ### 4. Sensitivität, Reverse-DCF, Reverse-WACC
 
 - **Sensitivität A:** r und rT parallel −2 … +2 Prozentpunkte × pessimistisches/Basis-/optimistisches Szenario, dazu eine Zeile „ohne Reifephase (rT = r)“. Zellen mit rT ≤ gT zeigen „n. d.“, knappe Zellen ⚠.
 - **Sensitivität B:** langfristige Marge (bzw. Cashflow-Niveau) × 0,85/1/1,1 × Startwachstum der Szenarien.
+- **Sensitivität C:** ewiges Wachstum (1,5/2,5/3,5 %) × Endwert-Annahme: RONIC = Kapitalkosten (Basis), RONIC = historischer ROIC bzw. ROE, bisherige Formel, und eine Variante, in der auch der Wachstumspfad der Jahre 1–10 bei g endet. Dazu die Zerlegung in Barwert der Jahre 1–10 und Endwert.
 - **Reverse-DCF:** löst mit demselben Modell und **demselben Zinspfad** nach dem Startwachstum auf, das der Kurs voraussetzt. Ist er nicht lösbar, steht das als Text da (kein NaN).
 - **Reverse-WACC:** Welcher *konstante* Kapitalkostensatz rechtfertigt den Kurs bei unverändertem operativem Basisszenario? Verglichen wird mit dem **äquivalenten konstanten Satz** des Modells, also dem konstanten Satz mit demselben Wert wie der Zinspfad. Der Lösungsbereich liegt über gT. Status bei Nichtlösbarkeit: Kurs zu hoch für jeden Satz über gT, Kurs zu niedrig selbst bei 100 %, oder Zielwert ≤ 0. Das ist eine abgeleitete Größe, keine Renditeprognose.
 
@@ -145,6 +151,7 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 
 - **Innerer Wert** (DCF, gerechtfertigtes KBV, Dividendenmodell) und **relative Bewertung** (eigene historische Multiples: 25./50./75. Perzentil der letzten bis zu 10 Geschäftsjahresenden) werden getrennt berechnet. Das Urteil folgt dem inneren Wert: Kurs unter der Spanne → günstig (≤ 85 % der Untergrenze: deutlich günstig), in der Spanne → fair, darüber → teuer (> 115 % der Obergrenze: deutlich teuer). Die Multiples sind Kontext; sie setzen voraus, dass die frühere Bewertungsprämie weiter gilt.
 - **Strukturbruch:** Liegt der Umsatz heute beim ≥ 3-fachen (oder ≤ einem Drittel) des Medians der Vergleichsjahre oder weicht die operative Marge um mehr als 15 Prozentpunkte vom Median ab, gelten die historischen Multiples als **eingeschränkt vergleichbar**. Sie erzeugen dann kein „Widersprüchlich“ mehr und fließen nicht in die Streuungs-Konfidenz ein. Pauschale Abschläge gibt es nicht. Die Schwellen sind Offenlegungsschwellen: Ab dieser Größenordnung beschreiben die alten Multiples ein anderes Unternehmen.
+- **Hauptansicht:** nur Urteil mit Abstand zum Basiswert und Spanne, die eingepreiste Erwartung in einem Satz und der wichtigste Vorbehalt. Rangfolge der Vorbehalte: Blocker > kein Endwert > Datenlücke > knapper Abstand rT − gT > Widerspruch bzw. Strukturbruch > Endwertanteil über 80 %. Alles andere (Kursverlauf, Kennzahlen, Risiken und Chancen, Rechenweg, Historie, Datenstand) ist aufklappbar.
 - **Widersprüchlich** lautet das Urteil nur, wenn innerer Wert und vergleichbare Multiples in entgegengesetzte Richtungen zeigen.
 - **Konfidenz:** Heuristik aus 3 Punkten abzüglich fester Abzüge für Datenhinweise, Methodenstreuung, Verlustphase, unsichere Schulden- oder Wertpapierangaben, fehlenden inneren Wert, knappen Abstand rT − gT und Capex-Lücken (hoch ≥ 2,5, mittel ≥ 1,5); bei Blockern (siehe oben) immer „niedrig“. Die Abzüge stehen im Tooltip. **Die Konfidenz ist keine Trefferwahrscheinlichkeit.** Sie wurde nicht an historischen Kursverläufen geprüft; auch „hoch“ sagt nur, dass Daten und Methoden konsistent sind, nicht, dass das Urteil eintrifft.
 - **Urteil:** „Fair bewertet“ heißt, der Kurs liegt zwischen pessimistischem und optimistischem Szenario, nicht am Basiswert. „Günstig“/„Teuer“ = bis 15 % unter/über dieser Spanne, „deutlich“ = weiter entfernt. Unter dem Urteil stehen deshalb immer Abstand zum Basiswert und Spanne (z. B. „Kurs 66 % über dem Basiswert von $735, Spanne $272–$1.131“).
@@ -155,20 +162,20 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 
 | Kennzahl | Beleg |
 |---|---|
-| Gewinnrendite/KGV, KBV | Basu (1977); Fama & French (1992) |
+| Gewinnrendite/KGV, KBV | Basu (1977); Fama & French (1992) – Querschnitt zwischen Aktien. Die KGV-Ampel ist ein **Vergleich mit der Anleihe** (Faustregel; zur Kritik am Fed-Modell: Asness 2003) |
 | EV/EBIT | Greenblatt (2005); Loughran & Wellman (2011); Gray & Carlisle (2012) |
 | FCF-Rendite (nach SBC) | Value-Faktor auf Cashflow-Basis |
 | Shareholder Yield | Boudoukh, Michaely, Richardson & Roberts (2007) |
 | Bruttoprofitabilität (GP/Assets) | Novy-Marx (2013) |
 | ROIC / Qualität | Asness, Frazzini & Pedersen (2019); Fama & French (2015) |
 | Piotroski-F-Score | Piotroski (2000), nicht für Finanzwerte; bei Wachstumswerten ohne Ampel (für Value-Aktien entwickelt) |
-| Accruals | Sloan (1996) |
+| Accruals | Sloan (1996); Cashflow-Variante: Hribar & Collins (2002); Effekt seit Veröffentlichung deutlich schwächer: Green, Hand & Soliman (2011) |
 | Bilanzwachstum | Cooper, Gulen & Schill (2008) |
 | Netto-Aktienausgabe | Pontiff & Woodgate (2008); Daniel & Titman (2006) |
 | Altman-Z / Z'' | Altman (1968, 1995); Werte über 10 werden nur als „> 10“ angezeigt |
 | Momentum 12-1 | Jegadeesh & Titman (1993); Asness, Moskowitz & Pedersen (2013) |
 | Nähe zum 52W-Hoch | George & Hwang (2004) |
-| Niedrige Volatilität | Ang et al. (2006); Frazzini & Pedersen (2014) |
+| Niedrige Volatilität | Ang et al. (2006, idiosynkratische Volatilität); Frazzini & Pedersen (2014, Beta) – Portfolio-Effekte, keine Prognose für die einzelne Aktie |
 
 Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat auf der Seite einen Tooltip mit Erklärung und Ampel-Schwellen.
 
@@ -214,8 +221,10 @@ Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" typ
 
 ## Nächste Schritte
 
-- **Basisraten in den Annahmen**, nicht nur als Hinweis: Mauboussin & Callahan, [„Bayes and Base Rates 2.0“](https://www.morganstanley.com/im/en-gb/institutional-investor/insights/consilient-observer/bayes-and-base-rates-2.html) (Consilient Observer, 13.05.2026). Startwachstum und Margenpfad an Verteilungen nach Größe und Branche ausrichten. Nominal und real trennen. 10-Jahres-CAGRs nicht als Startwachstum verwenden.
-- **Endwert konsistent verknüpfen:** g = RONIC × Reinvestitionsquote statt fester Endwert-Marge.
+- **Basisraten in den Annahmen**, nicht nur als Hinweis: Mauboussin & Callahan, [„Bayes and Base Rates 2.0“](https://www.morganstanley.com/im/en-gb/institutional-investor/insights/consilient-observer/bayes-and-base-rates-2.html) (Consilient Observer, 13.05.2026). Startwachstum und Margenpfad an Verteilungen nach Größe und Branche ausrichten. Nominal und real trennen. 10-Jahres-CAGRs nicht als Startwachstum verwenden. Vergleiche nur bei gleicher Messgröße und Laufzeit (z. B. eingepreiste 10J-Umsatz-CAGR gegen die 10J-Umsatz-Basisrate derselben Größenklasse). Die Website der Quelle lässt automatisierte Abrufe nicht zu; die Zahlen müssen aus dem PDF übernommen werden. Bis dahin ist der Größen-Check eine gekennzeichnete Faustregel ohne Zahlenangabe.
+- **At-equity-Beteiligungen ohne gemeldete Ausschüttungen** (z. B. KO, XOM) bewerten statt nur anzeigen.
+- **ROIC** auf das konsolidierte Kapital (inkl. Minderheiten) beziehen, passend zum konsolidierten NOPAT.
+- **Sondereffekte in der TTM-Marge** erkennen (z. B. einmalige Steuererträge), bevor sie in die Endwert-Marge eingehen.
 - **Qualitätszusammenfassung** (Bilanz, Kapitalrendite, Gewinnqualität) als eigene Kachel.
 - **Point-in-Time-Backtest** mit den historischen Damodaran-Snapshots und Einreichungsdaten der SEC.
 

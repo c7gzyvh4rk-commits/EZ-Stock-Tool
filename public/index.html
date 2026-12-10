@@ -105,6 +105,17 @@ h3 { font-size: 13px; margin: 0 0 8px; font-weight: 650; color: var(--text-secon
 .vicon { width: 34px; height: 34px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 18px; color: #fff; flex: none; }
 .vsub { color: var(--text-secondary); font-size: 14px; margin-top: 4px; }
 .vdist { font-size: 15px; font-weight: 600; margin-top: 6px; }
+.vmain { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.vimp { margin-top: 10px; font-size: 14px; }
+.caveat { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; }
+details.sec { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 10px; }
+details.sec > summary { cursor: pointer; padding: 12px 16px; font-weight: 600; display: flex; justify-content: space-between; gap: 12px; align-items: baseline; list-style: revert; }
+details.sec > summary > span:first-child { flex: 1; }
+details.sec[open] > summary { border-bottom: 1px solid var(--border); }
+details.sec > .secbody { padding: 14px 16px; }
+details.sec .card { border-color: var(--border); }
+details.sec #multChart { max-width: 620px; }
+details.sec h3 { margin-top: 16px; }
 .kv { display: grid; grid-template-columns: auto auto; gap: 2px 14px; font-size: 13.5px; margin-top: 10px; }
 .kv div:nth-child(odd) { color: var(--text-secondary); }
 .kv div:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -1638,7 +1649,7 @@ const Engine = (() => {
     const pe = ttm.netIncome > 0 ? mcap / ttm.netIncome : NaN;
     const ey = div(ttm.netIncome, mcap);
     M("valuation", { label: "KGV (TTM)", value: pe, fmt: "x", light: light(ey, (v) => v >= rf + 0.03, (v) => v < rf), pct: pctRank(H("pe"), pe),
-      tip: `Kurs/Gewinn. Ampel vergleicht die Gewinnrendite (${fmtP(ey)}) mit der 10J-US-Rendite (${fmtP(rf)}): grün ab +3 %-Punkte, rot darunter. Value-Effekt (Basu 1977; Fama & French 1992).` });
+      tip: `Kurs/Gewinn. Ampel = Vergleich mit Anleihe: Gewinnrendite (${fmtP(ey)}) gegen 10J-US-Rendite (${fmtP(rf)}); grün ab 3 Prozentpunkten darüber, rot darunter. Faustregel ohne belegte Schwellen für Einzelaktien; der Vergleich setzt eine reale Größe (Gewinnrendite) gegen eine nominale (Anleihezins), siehe die Kritik am „Fed-Modell“ (Asness 2003). Der belegte Value-Effekt (Basu 1977; Fama & French 1992) betrifft den Vergleich zwischen Aktien, nicht den mit Anleihen. Perzentil = Lage in der eigenen 10-Jahres-Historie.` });
     if (type === "cyclical") {
       const pen = val.epsNorm > 0 ? price / val.epsNorm : NaN;
       M("valuation", { label: "KGV normalisiert (Ø EPS 10J)", value: pen, fmt: "x", light: light(pen, (v) => v < 15, (v) => v > 25),
@@ -1732,7 +1743,7 @@ const Engine = (() => {
     }
     const acc = last && last.accruals;
     if (!fin) M("quality", { label: "Accruals (Gewinn − CF)/Assets", value: acc, fmt: "%", light: light(acc, (v) => v < 0, (v) => v > 0.06),
-      tip: "Liegt der Gewinn deutlich über dem operativen Cashflow, ist er von geringerer Qualität und mittelfristig weniger nachhaltig (Sloan 1996). Negativ = gut." });
+      tip: "(Nettogewinn − operativer Cashflow) / Bilanzsumme. Hohe Accruals gingen historisch mit schwächeren Folgegewinnen und -renditen einher (Sloan 1996; Cashflow-Variante nach Hribar & Collins 2002). Die Renditeanomalie hat seit ihrer Veröffentlichung deutlich nachgelassen (Green, Hand & Soliman 2011); hier nur ein Hinweis auf Gewinnqualität. Schwellen (grün < 0, rot > 6 %) sind Faustregeln." });
     const ag = n >= 2 ? div(last.assets, prev.assets) - 1 : NaN;
     M("quality", { label: "Bilanzwachstum (1J)", value: ag, fmt: "%", light: light(ag, (v) => v < 0.1, (v) => v > 0.25),
       tip: "Starkes Wachstum der Bilanzsumme (oft durch Übernahmen/Kapitalaufnahme) geht historisch mit schwächeren Renditen einher (Cooper, Gulen & Schill 2008)." });
@@ -1768,7 +1779,7 @@ const Engine = (() => {
     M("market", { label: "Abstand zum 52W-Hoch", value: mkt.distHigh, fmt: "%s", light: light(mkt.distHigh, (v) => v > -0.1, (v) => v < -0.25),
       tip: "Aktien nahe ihrem 52-Wochen-Hoch haben historisch überdurchschnittlich abgeschnitten (George & Hwang 2004)." });
     M("market", { label: "Volatilität (3J, p.a.)", value: mkt.vol3y, fmt: "%", light: light(mkt.vol3y, (v) => v < 0.25, (v) => v > 0.45),
-      tip: "Annualisierte Schwankung der Monatsrenditen. Niedrig-volatile Aktien liefern risikobereinigt historisch mehr (Ang et al. 2006; Frazzini & Pedersen 2014)." });
+      tip: "Annualisierte Standardabweichung der Monatsrenditen der letzten 3 Jahre: ein Maß für das Schwankungsrisiko, keine Renditeprognose. Die Low-Risk-Anomalie (Ang et al. 2006 für idiosynkratische Volatilität, Frazzini & Pedersen 2014 für Beta) gilt für breit gestreute Portfolios, nicht für die einzelne Aktie. Schwellen (grün < 25 %, rot > 45 %) sind Faustregeln." });
     M("market", { label: "Beta (Regression 5J, Blume-adj.)", value: mkt.beta, fmt: "n2", light: "n", sub: isNum(val.assumptions.beta) && val.assumptions.betaKind !== "regression" ? "im Diskontsatz: " + nf(2).format(val.assumptions.beta) : "",
       tip: "Empfindlichkeit gegenüber dem S&P 500 (SPY), Monatsdaten, nach Blume (1971) zur 1 hin angepasst. Nur Vergleichswert: Der Diskontsatz nutzt das Bottom-up-Beta der Branche (Damodaran), weil Regressionsbetas einzelner Firmen statistisch sehr unsicher sind." });
     M("market", { label: "Max. Drawdown (10J)", value: mkt.maxDD, fmt: "%s", light: light(mkt.maxDD, (v) => v > -0.3, (v) => v < -0.55), tip: "Größter Kursrückgang vom Hoch zum Tief (Monatsschlusskurse inkl. Dividenden) – zeigt, was Anleger aushalten mussten." });
@@ -1885,7 +1896,9 @@ const Engine = (() => {
     const A = val.assumptions;
     if (A.warn.some((w) => w.code === "tight")) r(2, "Endwert extrem zinsempfindlich", A.warn.find((w) => w.code === "tight").text);
     if (isNum(A.tvShare) && A.tvShare > 0.8 && val.intrinsic) r(1, "Wert hängt am Endwert", `${fmtP(A.tvShare, 0)} des operativen Werts stammen aus dem Endwert nach Jahr 10.`);
-    if (A.ronic && A.ronic.reinv <= 0 && val.intrinsic) r(1, "Endwert ohne Reinvestition", "Im Endwert ist der freie Cashflow mindestens so hoch wie der operative Gewinn nach Steuern: Ewiges Wachstum ohne Nettoinvestitionen wäre nur bei unbegrenzt hoher Rendite auf neues Kapital konsistent. Ursache können hohe Abschreibungen auf übernommene immaterielle Werte oder Working-Capital-Effekte sein; dauerhaft ist der Endwert so eher zu hoch angesetzt.");
+    // nur relevant, wenn der Endwert mangels Marge nach der bisherigen Formel (Cashflow × (1 + g)/(r − g)) berechnet wird;
+    // die Werttreiber-Formel setzt die Reinvestition g/RONIC selbst an
+    if (A.ronic && A.ronic.reinv <= 0 && val.intrinsic && !(A.tv && A.tv.mode === "valueDriver")) r(1, "Endwert ohne Reinvestition", "Im Endwert ist der freie Cashflow mindestens so hoch wie der operative Gewinn nach Steuern: Ewiges Wachstum ohne Nettoinvestitionen wäre nur bei unbegrenzt hoher Rendite auf neues Kapital konsistent. Ursache können hohe Abschreibungen auf übernommene immaterielle Werte oder Working-Capital-Effekte sein; dauerhaft ist der Endwert so eher zu hoch angesetzt.");
     if (val.relLimit && val.relative) r(1, "Hist. Multiples eingeschränkt vergleichbar", `${val.relLimit.reasons.join("; ")}. Frühere Bewertungen spiegeln ein anderes Unternehmen wider.`);
     if (cls.negEquity) r(1, "Negatives Eigenkapital", "Buchwertbasierte Kennzahlen sind nicht aussagekräftig; die Verschuldung ist am Cashflow zu messen (Nettoverschuldung/EBITDA, Zinsdeckung).");
     if (ttm.debtProxy) r(1, "Schuldenangabe unsicher", "Die Finanzschulden sind nicht als Standard-Tag gemeldet (z. B. wegen einer Finanzierungstochter); die Näherung kann EV-basierte Werte stark verzerren.");
@@ -1972,6 +1985,8 @@ const Engine = (() => {
 
     // Datenqualität
     const issues = [];
+    const gaps = []; // wesentliche Datenlücken (für den wichtigsten Vorbehalt der Hauptansicht)
+    const gap = (t) => { issues.push(t); gaps.push(t); };
     if (fund.shareScaleFixed.length) issues.push(`Aktienanzahl vom Emittenten in Mio./Tsd. statt Stück gemeldet (${fund.shareScaleFixed.length} Perioden, zuletzt ${fund.shareScaleFixed[fund.shareScaleFixed.length - 1]}) – anhand Gewinn/EPS bzw. Deckblatt-Aktienzahl korrigiert`);
     if (years.length < 6) issues.push(`nur ${years.length} Geschäftsjahre in den SEC-Daten`);
     // Capex: unbekannt/geschätzt im TTM wird gesondert abgezogen (nicht über die pauschale Zahl der Hinweise).
@@ -1986,11 +2001,11 @@ const Engine = (() => {
     if (fcfRelevant && unkYears.length && ttm.capexStatus !== "unknown") issues.push(`Capex für GJ ${yearSpan(unkYears)} unbekannt – freier Cashflow dieser Jahre nicht berechnet`);
     // SBC: fehlt im TTM, obwohl Vorjahre sie melden -> FCF nach SBC evtl. zu hoch
     if (!isNum(ttm.sbc) && years.slice(-3).some((y) => isNum(y.sbc) && y.sbc > 0)) issues.push("aktienbasierte Vergütung (SBC) im TTM nicht gefunden, in Vorjahren gemeldet – FCF nach SBC evtl. zu hoch");
-    if (ttm.stInvStale) issues.push(`Wertpapiere seit ${ttm.stInvStale.since} nicht mehr als Standard-Tag gemeldet (zuletzt ${fmtM(ttm.stInvStale.lastVal)}) – Nettoverschuldung vermutlich zu hoch`);
+    if (ttm.stInvStale) gap(`Wertpapiere seit ${ttm.stInvStale.since} nicht mehr als Standard-Tag gemeldet (zuletzt ${fmtM(ttm.stInvStale.lastVal)}) – Nettoverschuldung vermutlich zu hoch`);
     const filings = filingStatus(submissions, ttm.end);
     if (filings && filings.staleCache) issues.push(`SEC-Daten enden ${ttm.end}, es liegt aber bereits ein ${filings.periodic.form} für ${filings.periodic.reportDate} vor (veralteter Cache?)`);
     if (filings && filings.pendingEarnings) issues.push(`neue Quartalszahlen per 8-K am ${filings.earnings.filingDate} veröffentlicht – erst mit dem nächsten 10-Q/10-K in den XBRL-Daten`);
-    if (!ttm.debtKnown && !sicI.isFin) issues.push(ttm.debtProxy ? "Finanzschulden nicht als Standard-Tag gemeldet – langfristige Verbindlichkeiten als konservative Näherung" : "Finanzschulden nicht gefunden");
+    if (!ttm.debtKnown && !sicI.isFin) gap(ttm.debtProxy ? "Finanzschulden nicht als Standard-Tag gemeldet – langfristige Verbindlichkeiten als konservative Näherung" : "Finanzschulden nicht gefunden – im Wert mit 0 angesetzt");
     if (!prices) issues.push("keine Kursdaten");
     else if (!prices.splitsKnown) issues.push("Split-Historie heuristisch ermittelt");
     if (!isNum(rf)) issues.push("risikofreier Zins: Standardwert 4,25 %");
@@ -2006,7 +2021,7 @@ const Engine = (() => {
       if (!CLAIM_LABEL[k] || b.status !== "stale" || !(Math.abs(b.lastVal) > 0.01 * val.mcap)) continue;
       if (k === "nci" && ttm.src.nciTotal && ttm.src.nciTotal.status === "ok") continue;
       if (k.startsWith("pension") && (ttm.pensionBasis || (k === "pensionFunded" && b.lastVal >= 0))) continue;
-      issues.push(`${CLAIM_LABEL[k]} zuletzt am ${b.end} gemeldet (${fmtM(b.lastVal)}), am Bilanzstichtag fehlt der Wert – in der Überleitung nicht abgezogen`);
+      gap(`${CLAIM_LABEL[k]} zuletzt am ${b.end} gemeldet (${fmtM(b.lastVal)}), am Bilanzstichtag fehlt der Wert – in der Überleitung nicht abgezogen`);
     }
     if (val.assumptions.bridgeItems && ttm.intIncStatus === "unknown" && fcfRelevant && ttm.cashAll > 0.05 * val.mcap)
       issues.push(`Zinserträge auf Cash & Wertpapiere (${fmtM(ttm.cashAll)}) nicht als Standard-Tag gemeldet – sie stecken im operativen Cashflow und der Bestand wird zusätzlich addiert (Wert evtl. leicht zu hoch)`);
@@ -2036,11 +2051,27 @@ const Engine = (() => {
     const confidence = conf >= 2.5 ? "hoch" : conf >= 1.5 ? "mittel" : "niedrig";
     issues.unshift(...capexIssues);
 
+    // Vorbehalte für die Hauptansicht, in fester Rangfolge:
+    // Blocker > kein Endwert > Datenlücke > knapper Abstand rT − gT > Strukturbruch/Widerspruch > Endwertanteil > 80 %
+    const caveats = [];
+    const vdc = val.verdict;
+    if (blockers.length) caveats.push({ kind: "blocker", label: "Keine belastbare Bewertung", text: blockers.join(" ") });
+    const noTv = fcfRelevant && A.warn.find((w) => w.code === "noTV");
+    if (!blockers.length && noTv) caveats.push({ kind: "noTV", label: "Kein Endwert, kein DCF", text: noTv.text });
+    if (!blockers.length) for (const t of [...capexIssues, ...gaps]) caveats.push({ kind: "data", label: "Datenlücke", text: t });
+    const tight = A.warn.find((w) => w.code === "tight");
+    if (!blockers.length && tight && val.intrinsic && fcfRelevant)
+      caveats.push({ kind: "tight", label: "Knapper Abstand rT − gT", text: `Die Reife-Kapitalkosten (${fmtP(A.rT)}) liegen nur ${fmtP(A.rT - A.gT)} über dem ewigen Wachstum. Annahmen zur Rendite auf Neuinvestitionen verändern den Endwert dann stark (Sensitivität C).` });
+    if (!blockers.length && vdc && vdc.conflict) caveats.push({ kind: "conflict", label: "Methoden widersprechen sich", text: vdc.sub });
+    else if (!blockers.length && val.relLimit) caveats.push({ kind: "break", label: "Strukturbruch", text: `Historische Multiples nur eingeschränkt vergleichbar: ${val.relLimit.reasons.join("; ")}.` });
+    if (!blockers.length && isNum(A.tvShare) && A.tvShare > 0.8 && val.intrinsic)
+      caveats.push({ kind: "tvShare", label: "Wert hängt am Endwert", text: `${fmtP(A.tvShare, 0)} des operativen Werts stammen aus dem Endwert nach Jahr 10.` });
+
     return {
       ticker, name: (submissions && submissions.name) || facts.entityName, sic: sicI.sic, sicDesc: submissions && submissions.sicDescription,
       exchange: submissions && submissions.exchanges && submissions.exchanges[0], fiscalYearEnd: submissions && submissions.fiscalYearEnd,
       price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, shares, sharesDate: fund.sharesNowDate,
-      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, confidence, confParts, confScore: conf, spread, prices, filings,
+      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, caveats, confidence, confParts, confScore: conf, spread, prices, filings,
       tagsUsed: fund.tagsUsed, industry, blockers, damo: damo ? { erp: damo.erp, betas: damo.betas && { asOf: damo.betas.asOf, fetched: damo.betas.fetched, source: damo.betas.source, warnings: damo.betas.warnings }, map: damo.map && { asOf: damo.map.asOf, source: damo.map.source }, sources: damo.sources } : null,
     };
   }
@@ -2387,6 +2418,7 @@ const Engine = (() => {
   }
 
   // ---------- Hauptdarstellung
+  const openSecs = new Set(); // aufgeklappte Abschnitte bleiben beim Neuzeichnen offen
   function render(res) {
     const v = res.val, f = v.fair, vd = v.verdict;
     const vNeutral = !vd || vd.conflict || vd.unreliable;
@@ -2567,9 +2599,30 @@ const Engine = (() => {
     if (res.damo && res.damo.betas && (Date.now() - Date.parse(res.damo.betas.asOf)) / 864e5 > 395) warn.push(`Die Branchen-Betas stammen vom ${esc(res.damo.betas.asOf)} (älter als 13 Monate).`);
     if (!res.damo) warn.push("Keine Damodaran-Daten in dieser Seite: Beta aus der Regression, Marktrisikoprämie 5 % (Standardwert).");
     if (fr && fr.staleCache) warn.push(`Ein ${esc(fr.periodic.form)} für ${esc(fr.periodic.reportDate)} liegt bereits vor, die geladenen Finanzdaten enden aber ${esc(res.ttm.end || "–")}. Vermutlich ein veralteter Cache – später erneut versuchen.`);
+    // ---- Hauptansicht: nur Urteil (mit Basiswert und Spanne), eingepreiste Erwartung und wichtigster Vorbehalt
+    const cav = res.caveats || [];
+    const cavHtml = cav.length ? `<div class="caveat" role="note">${dot(cav[0].kind === "blocker" || cav[0].kind === "noTV" ? "r" : "y")}<div><b>${esc(cav[0].label)}:</b> ${esc(cav[0].text)}${cav.length > 1 ? `<div class="small muted">Weitere Vorbehalte: ${esc([...new Set(cav.slice(1).map((c) => c.label))].join(", "))} (siehe „Datenstand &amp; Vorbehalte“).</div>` : ""}</div></div>` : "";
+    const impShort = (() => {
+      const cmpTxt = (d) => d > 0.03 ? "<b>Der Markt erwartet mehr.</b>" : d < -0.03 ? "<b>Der Markt erwartet weniger.</b>" : "Erwartung im Rahmen.";
+      if (imp && isNum(imp.cagr)) {
+        const what = imp.kind === "rev" ? "Umsatzwachstum" : res.cls.type === "reit" ? "FFO-Wachstum" : "Cashflow-Wachstum";
+        const ref = isNum(imp.ref) ? ` ${imp.refType === "model" ? `Basisszenario: ≈ ${fmtP(imp.ref)} p.a.` : `${esc(imp.refLabel)}: ${fmtP(imp.ref)} p.a.`} → ${cmpTxt(imp.cagr - imp.ref)}` : "";
+        return `Eingepreist: ≈ <b>${fmtP(imp.cagr)} p.a. ${what}</b> über 10 Jahre.${ref}`;
+      }
+      if (imp && imp.kind === "pb") return imp.inRange
+        ? `Eingepreist: dauerhaft ≈ <b>${fmtP(imp.roeImpl)} Eigenkapitalrendite</b>${isNum(imp.roe5) ? ` (5-Jahres-Median ${fmtP(imp.roe5)}) → ${cmpTxt(imp.roeImpl - imp.roe5)}` : "."}`
+        : `Eingepreiste Eigenkapitalrendite nicht bestimmbar: Markt-KBV ${nf(2).format(imp.pb)} außerhalb des Modellbereichs ${nf(1).format(imp.limits[0])}–${nf(0).format(imp.limits[1])}.`;
+      if (imp && imp.unsolved) return "Eingepreistes Wachstum nicht bestimmbar: Das Modell erreicht den Börsenwert mit keiner Startwachstumsrate zwischen −50 % und +150 %.";
+      const ir = v.impliedR;
+      if (ir && ir.status === "ok" && !(vd && vd.unreliable)) return `Eingepreist: ${esc(ir.kind)} von <b>${fmtP(ir.r)}</b> bei unverändertem Basisszenario (Modell: ${fmtP(ir.rEq)}).`;
+      return "";
+    })();
+    // Aufklappbare Abschnitte; geöffnete bleiben beim Neuzeichnen (Theme, Einstellungen) offen
+    const sec = (k, title, body, hint = "") => `<details class="sec" data-k="${k}"${openSecs.has(k) ? " open" : ""}><summary><span>${title}</span>${hint ? `<span class="small muted">${hint}</span>` : ""}</summary><div class="secbody">${body}</div></details>`;
+    const nR = res.rc.risks.length, nC = res.rc.chances.length;
     $("#out").innerHTML = `
     ${warn.length ? `<div class="warnbox" role="status"><b>Aktualität:</b> ${warn.join(" ")}</div>` : ""}
-    <section class="card" style="margin-bottom:14px">
+    <section class="card mainview" style="margin-bottom:14px">
       <div class="head">
         <div>
           <div class="name">${esc(res.name)} <span class="muted" style="font-weight:500">(${esc(res.ticker)})</span></div>
@@ -2586,15 +2639,18 @@ const Engine = (() => {
           <div class="sub">${esc(res.priceSource || "")}${res.priceTime ? " · " + new Date(res.priceTime).toLocaleString("de-DE") : ""}</div>
         </div>
       </div>
-      <ul class="reasons">${res.cls.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+      <div class="vmain">
+        <div class="vlabel" title="${esc(BAND_TIP)}"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}</div>
+        ${vd && vd.dist && !vd.unreliable ? `<div class="vdist">${esc(vd.dist.text)}</div>` : ""}
+        ${!vd ? '<div class="vsub">Zu wenige anwendbare Methoden.</div>' : ""}
+        ${impShort ? `<div class="vimp">${impShort}</div>` : ""}
+        ${cavHtml}
+      </div>
     </section>
 
-    <section class="card" style="margin-bottom:14px">
-      <div class="verdict">
+    ${sec("verdict", "Urteil im Detail: innerer Wert, Multiples, Kursverlauf", `<div class="verdict">
         <div>
-          <div class="vlabel" title="${esc(BAND_TIP)}"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}</div>
-          ${vd && vd.dist && !vd.unreliable ? `<div class="vdist">${esc(vd.dist.text)}</div>` : ""}
-          <div class="vsub">${vd ? esc(vd.sub || "") : "Zu wenige anwendbare Methoden."}</div>
+          ${vd && vd.sub && !vd.unreliable ? `<div class="vsub" style="margin-top:0">${esc(vd.sub)}</div>` : ""}
           ${f ? `<div class="vtiles">
             ${tile(`Innerer Wert${intrName ? " (" + esc(intrName) + ")" : ""}`, v.intrinsic, vd && vd.basis === "intrinsic", "")}
             ${tile("Hist. Multiples", v.relative, vd && vd.basis === "relative", "")}
@@ -2606,60 +2662,60 @@ const Engine = (() => {
             <div>Marktrisikoprämie</div><div>${fmtP(a.erp, 2)}</div>
             ${isNum(a.tvShare) ? `<div>Anteil Endwert am DCF</div><div>${fmtP(a.tvShare, 0)}</div>` : ""}
           </div>` : ""}
-          <p class="small muted" style="margin:10px 0 0">${esc(typeNote)}</p>
+          <p class="small muted" style="margin:10px 0 0">${esc(typeNote)} ${esc(BAND_TIP)}</p>
         </div>
         <div>
-          <h2>Kurs (10 Jahre), innerer Wert und hist. Multiples</h2>
+          <h3 style="margin-top:0">Kurs (10 Jahre), innerer Wert und hist. Multiples</h3>
           <div class="chart" id="priceChart"></div>
         </div>
       </div>
-      ${impText}
-    </section>
+      <h3>Einordnung</h3>
+      <ul class="reasons">${res.cls.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`)}
 
-    <section class="grid g4" style="margin-bottom:14px">
+    ${impText ? sec("implied", "Eingepreiste Erwartung: Rechenweg", impText) : ""}
+
+    ${sec("metrics", "Kennzahlen", `<div class="grid g4">
       <div class="card"><h2>Bewertung</h2>${metricRows(res.metrics.valuation)}</div>
       <div class="card"><h2>Qualität &amp; Bilanz</h2>${metricRows(res.metrics.quality)}</div>
       <div class="card"><h2>Wachstum</h2>${metricRows(res.metrics.growth)}</div>
       <div class="card"><h2>Markt &amp; Risiko</h2>${metricRows(res.metrics.market)}</div>
-    </section>
+    </div>`)}
 
-    <section class="grid g2" style="margin-bottom:14px">
+    ${sec("rc", "Risiken &amp; Chancen", `<div class="grid g2">
       <div class="card"><h2>Größte Risiken</h2>${rcList(res.rc.risks, "r")}</div>
       <div class="card"><h2>Größte Chancen</h2>${rcList(res.rc.chances, "c")}</div>
-    </section>
+    </div>`, `${nR} ${nR === 1 ? "Risiko" : "Risiken"}, ${nC} ${nC === 1 ? "Chance" : "Chancen"}`)}
 
-    <section class="grid g2" style="margin-bottom:14px">
-      <div class="card">
-        <h2>Fair-Value-Methoden</h2>
+    ${sec("methods", "Rechenweg: Methoden, Überleitung, Kapitalkosten, Sensitivität", `
+        <h3>Fair-Value-Methoden</h3>
         ${v.methods.length ? `<div class="tscroll"><table><thead><tr><th>Methode</th><th>Gewicht</th><th>Niedrig</th><th>Mitte</th><th>Hoch</th></tr></thead><tbody>${methodsRows}
           ${f ? `<tr><td>Gewichteter Mix (nur Info)</td><td>100 %</td><td>${fmtUsd(f.low)}</td><td>${fmtUsd(f.mid)}</td><td>${fmtUsd(f.high)}</td></tr>` : ""}</tbody></table></div>` : '<p class="muted">Keine Methode anwendbar.</p>'}
         <p class="small muted">Niedrig/Hoch = pessimistisches/optimistisches Szenario bzw. 25./75. Perzentil der eigenen Bewertungshistorie. Das Urteil stützt sich auf den inneren Wert; die historischen Multiples zeigen, wie der Markt das Unternehmen früher bewertet hat, und setzen voraus, dass diese Bewertungsprämie weiter gerechtfertigt ist.${v.relLimit ? ` <b>Eingeschränkt vergleichbar:</b> ${esc(v.relLimit.reasons.join("; "))}.` : ""}</p>
         ${bridgeTable}
         ${ccTable}
         ${sensTable}
-      </div>
-      <div class="card">
-        <h2 id="multTitle">Bewertungshistorie</h2>
-        <div class="chart" id="multChart"></div>
-      </div>
-    </section>
+`)}
 
-    <section class="card" style="margin-bottom:14px">
-      <h2>Fundamentaldaten (Geschäftsjahre, orange = TTM)</h2>
+    ${sec("history", "Bewertungshistorie und Fundamentaldaten", `
+      <h3 id="multTitle" style="margin-top:0">Bewertungshistorie</h3>
+      <div class="chart" id="multChart"></div>
+      <h3>Fundamentaldaten (Geschäftsjahre, orange = TTM)</h3>
       <div class="minis">
         <div class="chart" id="mRev"></div>
         <div class="chart" id="mMargin"></div>
         <div class="chart" id="mFcf"></div>
       </div>
-      <details class="tbl"><summary>Datentabelle anzeigen</summary>${histTable}</details>
-    </section>
+      <details class="tbl"><summary>Datentabelle anzeigen</summary>${histTable}</details>`)}
 
-    <section class="card small muted">
+    ${sec("data", "Datenstand &amp; Vorbehalte", `${cav.length ? `<h3 style="margin-top:0">Vorbehalte (nach Rangfolge)</h3><ol class="small">${cav.map((c) => `<li><b>${esc(c.label)}:</b> ${esc(c.text)}</li>`).join("")}</ol>` : ""}
+      <p class="small"><b>Konfidenz ${esc(res.confidence)}:</b> ${esc(confTip)}</p>
+      <div class="small muted">
       <b>Datenstand &amp; Qualität:</b> Kurs ${esc(res.priceSource || "–")}; Aktienanzahl ${res.shares > 0 ? nf(0).format(res.shares / 1e6) + " Mio." : "nicht ermittelbar"} (Stand ${esc(res.sharesDate || "–")}); Bilanz ${esc(res.ttm.balanceDate || "–")}.
       ${res.dataIssues.length ? "Einschränkungen: " + esc(res.dataIssues.join("; ")) + "." : "Keine bekannten Datenlücken."}
       ${res.damo ? `Damodaran-Snapshot: Branchen-Betas Stand ${esc(res.damo.betas ? res.damo.betas.asOf : "–")} (<a href="${esc(res.damo.betas && res.damo.betas.source)}" target="_blank" rel="noopener">betas.xls</a>, abgerufen ${esc(res.damo.betas ? res.damo.betas.fetched : "–")}), ERP Stand ${esc(res.damo.erp ? res.damo.erp.asOf : "–")} (<a href="${esc(res.damo.erp && res.damo.erp.source)}" target="_blank" rel="noopener">ERPbymonth.xlsx</a>, abgerufen ${esc(res.damo.erp ? res.damo.erp.fetched : "–")}), Branchenzuordnung <a href="${esc(res.damo.map && res.damo.map.source)}" target="_blank" rel="noopener">indname.xlsx</a>.${[...((res.damo.erp && res.damo.erp.warnings) || []), ...((res.damo.betas && res.damo.betas.warnings) || [])].length ? " Auffälligkeiten beim Import: " + esc([...((res.damo.erp && res.damo.erp.warnings) || []), ...((res.damo.betas && res.damo.betas.warnings) || [])].join("; ")) + "." : ""}` : ""}
       Alle Werte aus den XBRL-Daten der SEC-Pflichtberichte (10-K/10-Q), automatisch zusammengeführt. Sondereffekte (Abschreibungen, Steuereffekte, Verkäufe von Geschäftsbereichen) werden nicht bereinigt.
-    </section>`;
+      </div>`, `${res.dataIssues.length} ${res.dataIssues.length === 1 ? "Hinweis" : "Hinweise"}`)}`;
+    $("#out").querySelectorAll("details.sec").forEach((d) => d.addEventListener("toggle", () => (d.open ? openSecs.add(d.dataset.k) : openSecs.delete(d.dataset.k))));
 
     priceChart($("#priceChart"), res);
     multChart($("#multChart"), res);

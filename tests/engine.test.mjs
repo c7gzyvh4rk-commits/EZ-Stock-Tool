@@ -1009,3 +1009,37 @@ test("Alle 15 Testunternehmen: Analyse läuft, Urteil vorhanden, nicht bewertbar
     assert.ok(r.industry, `${t}: Branche zugeordnet`);
   }
 });
+
+test("Hauptansicht: wichtigster Vorbehalt nach fester Rangfolge", () => {
+  const RANK = ["blocker", "noTV", "data", "tight", "conflict", "break", "tvShare"];
+  const all = ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM", "MCD"];
+  for (const t of all) {
+    const cv = run(t).caveats;
+    const ranks = cv.map((c) => RANK.indexOf(c.kind));
+    assert.ok(ranks.every((x) => x >= 0), t);
+    for (let i = 1; i < ranks.length; i++) assert.ok(ranks[i - 1] <= ranks[i], `${t}: Reihenfolge ${cv.map((c) => c.kind)}`);
+    for (const c of cv) assert.ok(c.label && c.text, t);
+  }
+  // Blocker verdrängen alle anderen Vorbehalte
+  for (const t of ["F", "HLNE", "BRK-B"]) assert.deepEqual(run(t).caveats.map((c) => c.kind), ["blocker"], t);
+  assert.equal(run("F").caveats[0].text, run("F").blockers.join(" "));
+  // Datenlücke vor Strukturbruch (PLTR: Schulden nur als Näherung)
+  assert.deepEqual(run("PLTR").caveats.map((c) => c.kind), ["data", "break"]);
+  assert.match(run("PLTR").caveats[0].text, /Finanzschulden/);
+  assert.equal(run("MCD").caveats[0].kind, "conflict");
+  assert.equal(run("NVDA").caveats[0].kind, "break");
+  assert.deepEqual(run("JPM").caveats, []);
+  // Endwertanteil > 80 % nur mit innerem Wert
+  for (const t of all) {
+    const r = run(t), a = r.val.assumptions;
+    assert.equal(r.caveats.some((c) => c.kind === "tvShare"), !r.blockers.length && a.tvShare > 0.8 && !!r.val.intrinsic, t);
+  }
+});
+
+test("Werttreiber-Endwert: kein Risiko „Endwert ohne Reinvestition“ mehr", () => {
+  for (const t of ["INTU", "TDG", "KO", "AAPL", "NVDA"]) {
+    const r = run(t);
+    if (r.val.assumptions.tv && r.val.assumptions.tv.mode === "valueDriver")
+      assert.ok(!r.rc.risks.some((x) => x.title === "Endwert ohne Reinvestition"), t);
+  }
+});
