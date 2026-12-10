@@ -104,6 +104,7 @@ h3 { font-size: 13px; margin: 0 0 8px; font-weight: 650; color: var(--text-secon
 .vlabel { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
 .vicon { width: 34px; height: 34px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 18px; color: #fff; flex: none; }
 .vsub { color: var(--text-secondary); font-size: 14px; margin-top: 4px; }
+.vdist { font-size: 15px; font-weight: 600; margin-top: 6px; }
 .kv { display: grid; grid-template-columns: auto auto; gap: 2px 14px; font-size: 13.5px; margin-top: 10px; }
 .kv div:nth-child(odd) { color: var(--text-secondary); }
 .kv div:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -1075,6 +1076,8 @@ const Engine = (() => {
 
   // Kapitalkosten: Bottom-up-Beta (Damodaran), implizite ERP, WACC, Reife-WACC
   const G_TERMINAL = 0.025;
+  // Grenzen des gerechtfertigten KBV (Banken): gelten für den Wert und die Rückrechnung gleichermaßen
+  const PB_LIMITS = [0.3, 4];
   function costOfCapital(ctx, mcap) {
     const { ttm, cls, rf, mkt, damo } = ctx;
     const settings = ctx.settings || {};
@@ -1376,7 +1379,7 @@ const Engine = (() => {
       const g = Math.min(0.03, r - 0.02);
       const prefTxt = ttm.prefUsed > 0 ? ` (Eigenkapital ${fmtM(ttm.equity)} − Vorzugsaktien ${fmtM(ttm.prefUsed)} zum Buchwert)` : "";
       if (isNum(roe5) && bvps > 0) {
-        const jpb = (roe) => clamp((roe - g) / (r - g), 0.3, 4);
+        const jpb = (roe) => clamp((roe - g) / (r - g), PB_LIMITS[0], PB_LIMITS[1]);
         add({ key: "pbJust", name: "Gerechtfertigtes KBV (ROE − g)/(r − g)", low: jpb(roe5 * 0.85) * bvps, mid: jpb(roe5) * bvps, high: jpb(roe5 * 1.15) * bvps,
           note: `ROE der Stammaktionäre (Median 5J) ${fmtP(roe5)}, Eigenkapitalkosten ${fmtP(r)}, g ${fmtP(g)}, Buchwert/Stammaktie ${bvps.toFixed(2)}${prefTxt}` });
       }
@@ -1463,12 +1466,21 @@ const Engine = (() => {
     let implied = null;
     const pathCagr = (g0) => dcfFcf(1, g0, gT, 0.1).cagr; // CAGR des abklingenden 10J-Pfads (unabhängig vom Zins)
     if (fin) {
-      const ni = mean([ttm.netIncome, mean(years.slice(-3).map((y) => y.netIncome))]);
-      if (ni > 0 && r > gT) {
-        const g = solve((g0) => dcfFcf(ni, g0, gT, r).pv, mcap);
-        if (isNum(g)) implied = { g0: g, kind: "cf", base0: ni, basis: "Gewinn (Ø TTM/3J), Eigenkapitalkosten" };
+      // Banken & Co.: Rückrechnung des tatsächlichen Hauptmodells (gerechtfertigtes KBV) mit denselben Grenzen.
+      // Liegt das Markt-KBV außerhalb von 0,3–4, kann das Modell den Kurs nicht abbilden -> keine Rückrechnung.
+      const pbM = ttm.equityCommon > 0 ? mcap / ttm.equityCommon : NaN;
+      if (isNum(pbM) && pbM > 0) {
+        const gOfR = (rr) => Math.min(0.03, rr - 0.02);
+        const g = gOfR(r), roe5 = assumptions.roe5;
+        const inRange = pbM >= PB_LIMITS[0] && pbM <= PB_LIMITS[1];
+        implied = { kind: "pb", pb: pbM, r, g, roe5, inRange, limits: PB_LIMITS, basis: "gerechtfertigtes KBV (ROE − g)/(r − g)" };
+        if (inRange) {
+          // eingepreiste dauerhafte Eigenkapitalrendite bei unveränderten Eigenkapitalkosten
+          implied.roeImpl = g + pbM * (r - g);
+          // eingepreiste Eigenkapitalkosten bei ROE = 5J-Median (g hängt über g = min(3 %, r − 2 %) von r ab -> numerisch)
+          if (isNum(roe5)) implied.rImpl = solve((rr) => (roe5 - gOfR(rr)) / (rr - gOfR(rr)), pbM, 0.001, 1);
+        }
       }
-      if (implied) Object.assign(implied, { ref: Math.min(0.03, r - 0.02), refType: "model", refLabel: "Wachstum im KBV-Modell" });
     } else if (reit) {
       if (ttm.ffo > 0 && r > gT) {
         const g = solve((g0) => dcfFcf(ttm.ffo * 0.8, g0, gT, r).pv, mcap);
@@ -1484,15 +1496,16 @@ const Engine = (() => {
           : { g0: g, kind: "cf", base0: cfNorm, basis: (cyc ? "normalisierter " : "") + cfLabel };
       } else implied = { unsolved: true, target, basis: primary.name };
     }
-    if (implied && !implied.unsolved) {
+    if (implied && !implied.unsolved && implied.kind !== "pb") {
       implied.cagr = pathCagr(implied.g0);
       implied.endVal = implied.base0 * (1 + implied.cagr) ** 10;
       implied.mult = (1 + implied.cagr) ** 10;
       if (implied.kind === "rev") implied.cfEnd = implied.endVal * implied.margin;
       implied.histRev5 = st.g5; implied.histRev3 = st.g3; implied.histRev10 = g10;
       if (!implied.refType) Object.assign(implied, { ref: pathCagr(gBase), refG0: gBase, refType: "model", refLabel: "DCF-Basisszenario" });
-      // Größen-Check (Basisraten): > 10 % p.a. über 10 Jahre ist für Unternehmen mit > 50 Mrd. $ Umsatz selten
-      implied.bigCo = !fin && !reit && ttm.revenue > 50e9 && implied.cagr > 0.10;
+      // Größen-Check: nur bei eingepreister 10J-Umsatz-CAGR (gleiche Messgröße und Laufzeit wie die Faustregel).
+      // Unbelegte Faustregel ohne Basisrate-Zahl; eine Cashflow-CAGR wird nicht mit Umsatzwachstum verglichen.
+      implied.bigCo = implied.kind === "rev" && ttm.revenue > 50e9 && implied.cagr > 0.10;
     }
 
     // --- Reverse-WACC: welcher konstante Kapitalkostensatz rechtfertigt den Kurs bei unverändertem operativem Basisszenario?
@@ -1561,7 +1574,15 @@ const Engine = (() => {
           if (vI && vR) sub += (sub ? "; " : "") + "hist. Multiples: " + vR.label.toLowerCase() + (relLimit ? " (eingeschränkt vergleichbar)" : "");
           else if (!vI) sub += (sub ? "; " : "") + "nur relative Bewertung verfügbar";
         }
-        verdict = { code: conflict ? 0 : prim.code, label: conflict ? "Widersprüchlich" : prim.label, conflict, opposite, basis: vI ? "intrinsic" : "relative", sub,
+        // Abstand zum Basiswert und Spanne: "Fair" heißt nur "innerhalb pessimistisch–optimistisch", nicht "am Basiswert"
+        const rel = price / rg.mid - 1, dg = rg.high >= 100 ? 0 : 2, usd = (x) => "$" + nf(dg).format(x);
+        const baseLbl = vI ? "Basiswert" : "Basiswert der hist. Multiples";
+        const dist = {
+          rel, base: rg.mid, low: rg.low, high: rg.high,
+          text: (Math.abs(rel) < 0.005 ? `Kurs ≈ ${baseLbl} von ${usd(rg.mid)}` : `Kurs ${fmtP(Math.abs(rel), 0)} ${rel > 0 ? "über" : "unter"} dem ${baseLbl} von ${usd(rg.mid)}`)
+            + `, Spanne ${usd(rg.low)}–${usd(rg.high)}`,
+        };
+        verdict = { code: conflict ? 0 : prim.code, label: conflict ? "Widersprüchlich" : prim.label, conflict, opposite, basis: vI ? "intrinsic" : "relative", sub, dist,
           upside: rg.mid / price - 1, mos: 1 - price / rg.mid, intrinsic: vI, relative: vR };
       }
     }
@@ -1775,15 +1796,21 @@ const Engine = (() => {
       if (gap > 0.03) { impDir = -1; r(3, "Hohe Erwartungen eingepreist", `Der Kurs setzt ~${fmtP(im.cagr)} p.a. Wachstum über 10 Jahre voraus (Start ${fmtP(im.g0)}, abklingend), ${refTxt}. Enttäuschungen werden teuer.`); }
       else if (gap < -0.03) { impDir = 1; c(3, "Niedrige Erwartungen eingepreist", `Eingepreist sind nur ~${fmtP(im.cagr)} p.a. über 10 Jahre (Start ${fmtP(im.g0)}), ${refTxt}.`); }
     }
+    // Banken: eingepreiste dauerhafte Eigenkapitalrendite vs. Median der letzten 5 Jahre (gleiches KBV-Modell)
+    if (im && im.kind === "pb" && im.inRange && isNum(im.roeImpl) && isNum(im.roe5)) {
+      const gap = im.roeImpl - im.roe5;
+      const txt = `Der Kurs (KBV ${nf(2).format(im.pb)}) setzt bei ${fmtP(im.r)} Eigenkapitalkosten dauerhaft ~${fmtP(im.roeImpl)} Eigenkapitalrendite voraus; Median der letzten 5 Jahre: ${fmtP(im.roe5)}.`;
+      if (gap > 0.03) { impDir = -1; r(3, "Hohe Erwartungen eingepreist", txt); }
+      else if (gap < -0.03) { impDir = 1; c(3, "Niedrige Erwartungen eingepreist", txt); }
+    }
     if (im && im.bigCo) {
-      const what = im.kind === "rev" ? `Umsatz von ${fmtM(im.base0)} auf ≈ ${fmtM(im.endVal)}` : `freier Cashflow von ${fmtM(im.base0)} auf ≈ ${fmtM(im.endVal)}`;
-      r(2, "Anspruchsvoll für diese Unternehmensgröße", `Eingepreist: ${what} in 10 Jahren (${nf(1).format(im.mult)}×) bei bereits ${fmtM(ttm.revenue)} Umsatz. Über 10 % p.a. über ein Jahrzehnt haben nur wenige Unternehmen dieser Größe geschafft (Basisraten, Mauboussin & Callahan 2016).`);
+      r(2, "Anspruchsvoll für diese Unternehmensgröße", `Eingepreist: Umsatz von ${fmtM(im.base0)} auf ≈ ${fmtM(im.endVal)} in 10 Jahren (${fmtP(im.cagr)} p.a.). Faustregel (im Tool nicht mit Basisraten belegt): Über 10 % Umsatzwachstum pro Jahr über ein Jahrzehnt ist ab ${fmtM(50e9)} Umsatz ungewöhnlich.`);
     }
     const vd = val.verdict;
     if (vd) {
       const rg = vd.basis === "intrinsic" ? val.intrinsic : val.relative;
       const what = vd.basis === "intrinsic" ? "Innerer Wert" : "Wert nach hist. Multiples";
-      const dup = vd.basis === "intrinsic" && im && im.refType === "model"; // gleiche Aussage wie der Reverse-DCF
+      const dup = vd.basis === "intrinsic" && im && (im.refType === "model" || im.kind === "pb"); // gleiche Aussage wie die Rückrechnung
       if (vd.unreliable) { /* siehe Blocker unten */ }
       else if (vd.conflict) r(2, "Bewertungsmethoden widersprechen sich", `Innerer Wert (DCF) ${fmtUsd(val.intrinsic.mid)}, eigene historische Multiples ${fmtUsd(val.relative.mid)}. Die Multiples setzen voraus, dass die frühere Bewertungsprämie weiter gerechtfertigt ist.`);
       else if (vd.code >= 1 && !(dup && impDir === 1)) c(3, "Kurs unter fairer Spanne", `${what} ${fmtUsd(rg.mid)} → ${fmtP(vd.upside)} Potenzial.`);
@@ -1993,9 +2020,19 @@ const Engine = (() => {
     const dv = val.relLimit ? NaN : val.divergence;
     // Fehlt der Quervergleich mit vergleichbaren Multiples (Strukturbruch), sinkt die Konfidenz mindestens um 0,5
     const methodPenalty = Math.max(spread > 0.5 ? 1 : spread > 0.3 ? 0.5 : 0, dv > 0.5 ? 1 : dv > 0.3 ? 0.5 : 0, val.relLimit ? 0.5 : 0);
-    let conf = 3 - Math.min(2, issues.length * 0.5) - methodPenalty - (cls.type === "unprofitable" ? 1 : 0) - (ttm.debtProxy ? 1 : 0) - (ttm.stInvStale ? 0.5 : 0) - (val.intrinsic ? 0 : 0.5)
-      - (A.warn.some((w) => w.code === "tight") ? 0.5 : 0) - capexPenalty;
-    if (blockers.length) conf = 0;
+    // Heuristik: 3 Punkte abzüglich Abzügen. Keine Trefferwahrscheinlichkeit, nicht an historischen Kursverläufen kalibriert.
+    const confParts = [
+      ["Datenhinweise", Math.min(2, issues.length * 0.5)],
+      ["Streuung bzw. Abweichung der Methoden", methodPenalty],
+      ["Verlustphase", cls.type === "unprofitable" ? 1 : 0],
+      ["Schulden nur näherungsweise bekannt", ttm.debtProxy ? 1 : 0],
+      ["nicht mehr gemeldete Wertpapiere", ttm.stInvStale ? 0.5 : 0],
+      ["kein innerer Wert", val.intrinsic ? 0 : 0.5],
+      ["knapper Abstand rT − gT", A.warn.some((w) => w.code === "tight") ? 0.5 : 0],
+      ["Capex-Angaben", capexPenalty],
+    ].filter(([, p]) => p > 0);
+    let conf = 3 - confParts.reduce((a, [, p]) => a + p, 0);
+    if (blockers.length) { conf = 0; confParts.splice(0, confParts.length, ["Blocker (keine belastbare Bewertung)", 3]); }
     const confidence = conf >= 2.5 ? "hoch" : conf >= 1.5 ? "mittel" : "niedrig";
     issues.unshift(...capexIssues);
 
@@ -2003,7 +2040,7 @@ const Engine = (() => {
       ticker, name: (submissions && submissions.name) || facts.entityName, sic: sicI.sic, sicDesc: submissions && submissions.sicDescription,
       exchange: submissions && submissions.exchanges && submissions.exchanges[0], fiscalYearEnd: submissions && submissions.fiscalYearEnd,
       price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, shares, sharesDate: fund.sharesNowDate,
-      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, confidence, spread, prices, filings,
+      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, confidence, confParts, confScore: conf, spread, prices, filings,
       tagsUsed: fund.tagsUsed, industry, blockers, damo: damo ? { erp: damo.erp, betas: damo.betas && { asOf: damo.betas.asOf, fetched: damo.betas.fetched, source: damo.betas.source, warnings: damo.betas.warnings }, map: damo.map && { asOf: damo.map.asOf, source: damo.map.source }, sources: damo.sources } : null,
     };
   }
@@ -2365,10 +2402,25 @@ const Engine = (() => {
           ? ` Zum Vergleich: Das ${esc(imp.refLabel)} unterstellt ${isNum(imp.refG0) ? fmtP(imp.refG0) + " Start, " : ""}≈ ${fmtP(imp.ref)} p.a. → ${verdictTxt}`
           : ` Zum Vergleich: ${esc(imp.refLabel)} ${fmtP(imp.ref)} p.a. → ${verdictTxt}`;
       }
-      const big = imp.bigCo ? `<div style="margin-top:6px">${dot("y")} Für ein Unternehmen mit bereits ${fmtM(res.ttm.revenue)} Umsatz ist das anspruchsvoll: Mehr als 10 % p.a. über ein Jahrzehnt haben historisch nur wenige Unternehmen dieser Größe erreicht (Basisraten, Mauboussin &amp; Callahan 2016).</div>` : "";
+      const big = imp.bigCo ? `<div style="margin-top:6px">${dot("y")} Für ein Unternehmen mit bereits ${fmtM(res.ttm.revenue)} Umsatz ist das anspruchsvoll. Faustregel, im Tool nicht mit Basisraten belegt: Über 10 % Umsatzwachstum pro Jahr über ein Jahrzehnt ist in dieser Größe ungewöhnlich.</div>` : "";
       const hist = [["3J", imp.histRev3], ["5J", imp.histRev5], ["10J", imp.histRev10]].filter(([, x]) => isNum(x)).map(([k, x]) => `${k} ${fmtP(x)}`).join(", ");
       impText = `<div class="implied"><b>Reverse-DCF:</b> Der aktuelle Kurs impliziert ca. <b>${fmtP(imp.g0)} Startwachstum</b>, abklingend auf ${gTxt} (≈ <b>${fmtP(imp.cagr)} p.a.</b> über 10 Jahre; Basis: ${esc(imp.basis)}). ${endTxt}${cmp}${big}
         ${hist ? `<div class="small muted" style="margin-top:6px">Historisches Umsatzwachstum (nur zur Info, kein Maßstab für die nächsten 10 Jahre): ${hist}.</div>` : ""}${rwText()}</div>`;
+    } else if (imp && imp.kind === "pb") {
+      const lim = `${nf(1).format(imp.limits[0])}–${nf(0).format(imp.limits[1])}`;
+      if (!imp.inRange) {
+        impText = `<div class="implied"><b>Rückrechnung (KBV-Modell):</b> Das Markt-KBV von ${nf(2).format(imp.pb)} liegt <b>außerhalb des Modellbereichs ${lim}</b>. Das gerechtfertigte KBV ist auf diesen Bereich begrenzt und kann den Kurs nicht abbilden; eine eingepreiste Eigenkapitalrendite wird deshalb nicht ausgewiesen.</div>`;
+      } else {
+        let cmp = "";
+        if (isNum(imp.roe5)) {
+          const d = imp.roeImpl - imp.roe5;
+          cmp = ` Zum Vergleich: ROE der Stammaktionäre im Median der letzten 5 Jahre ${fmtP(imp.roe5)} → ${d > 0.03 ? "<b>der Markt erwartet mehr.</b>" : d < -0.03 ? "<b>der Markt erwartet weniger.</b>" : "Erwartung im Rahmen."}`;
+        }
+        const rTxt = isNum(imp.rImpl)
+          ? `<div style="margin-top:6px">Umgekehrt: Bleibt der ROE beim 5-Jahres-Median, rechtfertigen Eigenkapitalkosten von <b>${fmtP(imp.rImpl)}</b> den Kurs (g = min(3 %, r − 2 %) = ${fmtP(Math.min(0.03, imp.rImpl - 0.02))}). Das Modell verwendet ${fmtP(imp.r)}.</div>`
+          : "";
+        impText = `<div class="implied"><b>Rückrechnung (KBV-Modell):</b> Der Kurs entspricht einem KBV von ${nf(2).format(imp.pb)} auf den Buchwert der Stammaktionäre. Bei Eigenkapitalkosten von ${fmtP(imp.r)} und ewigem Wachstum von ${fmtP(imp.g)} setzt das eine dauerhafte Eigenkapitalrendite von <b>≈ ${fmtP(imp.roeImpl)}</b> voraus (ROE = g + KBV · (r − g)).${cmp}${rTxt}</div>`;
+      }
     } else if (imp && imp.unsolved) {
       impText = `<div class="implied"><b>Reverse-DCF:</b> nicht lösbar – keine Startwachstumsrate zwischen −50 % und +150 % bringt das Modell (${esc(imp.basis)}) auf den aktuellen Börsenwert.${rwText()}</div>`;
     } else if (v.impliedR && !(vd && vd.unreliable)) impText = `<div class="implied">${rwText().replace(/^<div[^>]*>/, "<div>")}</div>`;
@@ -2459,7 +2511,9 @@ const Engine = (() => {
       ...(A.wacc ? [["Fremdkapital", `Zins ${fmtP(A.wacc.rd)} vor Steuern (Zinsaufwand/Finanzschulden, begrenzt auf rf … rf + 4 %), Steuersatz ${fmtP(A.wacc.t, 0)}, FK-Anteil ${fmtP(A.wacc.wD)} zu Marktwerten; Leasing nicht enthalten (Mieten stecken im operativen Cashflow)`],
         ["WACC (Jahre 1–5)", `<b>${fmtP(A.r)}</b>`]] : [["Diskontsatz", `<b>${fmtP(A.r)}</b> (Eigenkapitalebene)`]]),
       ["Reifephase / Endwert", T ? `Jahre 6–10 gleiten auf <b>${fmtP(A.rT)}</b>: Beta ${nf(2).format(T.betaT)} (${T.mode === "industry" ? "langfristiges Branchenbeta" : "Markt"}), ${A.wacc ? `Ziel-D/E ${nf(2).format(T.deT)} (Branche), FK-Anteil ${fmtP(T.wDT)}, Steuersatz ${fmtP(T.tT, 0)}` : "Eigenkapitalebene"}` : `kein Übergang – ${res.cls.type === "financial" || res.cls.type === "reit" ? "Eigenkapitalkosten" : "reifes Unternehmen"}: der Satz gilt auch für den Endwert`],
-      ["Ewiges Wachstum / Endwert", `${fmtP(A.gT)}${isNum(A.tvShare) ? `; Endwert = ${fmtP(A.tvShare, 0)} des operativen Werts` : ""}${A.tv && A.tv.mode === "valueDriver" ? "; Rendite auf Neuinvestitionen = Kapitalkosten" : ""}`],
+      res.cls.type === "financial" && isNum(A.roe5)
+        ? ["Ewiges Wachstum (KBV-Modell)", `${fmtP(Math.min(0.03, A.r - 0.02))} = min(3 %, Eigenkapitalkosten − 2 Pp.)`]
+        : ["Ewiges Wachstum / Endwert", `${fmtP(A.gT)}${isNum(A.tvShare) ? `; Endwert = ${fmtP(A.tvShare, 0)} des operativen Werts` : ""}${A.tv && A.tv.mode === "valueDriver" ? "; Rendite auf Neuinvestitionen = Kapitalkosten" : ""}`],
     ];
     const ccNotes = [
       ...A.warn.map((w) => `${w.sev >= 2 ? "⚠ " : ""}${esc(w.text)}`),
@@ -2497,6 +2551,8 @@ const Engine = (() => {
       </tbody></table></div>`;
 
     const a = v.assumptions;
+    const BAND_TIP = "Fair bewertet = Kurs zwischen pessimistischem und optimistischem Szenario (nicht: am Basiswert). Günstig/Teuer = bis 15 % unter/über dieser Spanne, deutlich günstig/teuer = weiter entfernt.";
+    const confTip = `Konfidenz ist eine Heuristik: 3 Punkte${res.confParts && res.confParts.length ? " abzüglich " + res.confParts.map(([k, p]) => `${k} ${nf(1).format(p)}`).join(", ") : ", keine Abzüge"} (hoch ≥ 2,5, mittel ≥ 1,5). Sie fasst Datenqualität, Methodenstreuung und Modellrisiken zusammen. Sie ist keine Trefferwahrscheinlichkeit und wurde nicht an historischen Kursverläufen geprüft.`;
     const fr = res.filings;
     const warn = [];
     if (fr && fr.pendingEarnings) warn.push(`Am ${esc(fr.earnings.filingDate)} wurden neue Quartalszahlen per 8-K veröffentlicht. Die XBRL-Daten (Stand ${esc(res.ttm.end || "–")}) enthalten sie erst mit dem nächsten 10-Q/10-K. Kennzahlen und Bewertung können daher veraltet sein.`);
@@ -2514,7 +2570,7 @@ const Engine = (() => {
           <div class="badges">
             <span class="badge type">${esc(res.cls.label)}</span>
             ${res.cls.tags.map((t) => `<span class="badge">${esc(t)}</span>`).join("")}
-            <span class="badge">Konfidenz: ${esc(res.confidence)}</span>
+            <span class="badge" title="${esc(confTip)}">Konfidenz: ${esc(res.confidence)}</span>
           </div>
         </div>
         <div class="price">
@@ -2529,7 +2585,8 @@ const Engine = (() => {
     <section class="card" style="margin-bottom:14px">
       <div class="verdict">
         <div>
-          <div class="vlabel"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}</div>
+          <div class="vlabel" title="${esc(BAND_TIP)}"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}</div>
+          ${vd && vd.dist && !vd.unreliable ? `<div class="vdist">${esc(vd.dist.text)}</div>` : ""}
           <div class="vsub">${vd ? esc(vd.sub || "") : "Zu wenige anwendbare Methoden."}</div>
           ${f ? `<div class="vtiles">
             ${tile(`Innerer Wert${intrName ? " (" + esc(intrName) + ")" : ""}`, v.intrinsic, vd && vd.basis === "intrinsic", "")}

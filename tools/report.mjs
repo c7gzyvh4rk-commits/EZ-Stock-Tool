@@ -46,17 +46,17 @@ for (const t of TICKERS) {
     intrinsic: rg(v.intrinsic), relative: rg(v.relative),
     intrinsicMid: v.intrinsic && v.intrinsic.mid, relativeMid: v.relative && v.relative.mid,
     beta: a.betaUsed ?? a.beta, betaReg: r.mkt && r.mkt.beta, r: a.r ?? v.r, rT: a.rT,
-    implied: v.implied ? v.implied.cagr : NaN, impliedR: v.impliedR ? v.impliedR.r : NaN, tvShare: a.tvShare,
+    implied: v.implied ? (v.implied.kind === "pb" ? v.implied.roeImpl : v.implied.cagr) : NaN, impliedKind: v.implied && v.implied.kind, impliedR: v.impliedR ? v.impliedR.r : v.implied && v.implied.kind === "pb" ? v.implied.rImpl : NaN, tvShare: a.tvShare,
     methods: v.methods.map((m) => `${m.name}: ${num(m.mid)}`).join("; "),
     issues: r.dataIssues.length,
   });
 }
 
 const md = [
-  `| Ticker | Typ | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepr. CAGR | impl. r | TV-Anteil |`,
+  `| Ticker | Typ | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepr. CAGR (Banken: ROE) | impl. r | TV-Anteil |`,
   `|---|---|---|---|---|---|---|---|---|---|---|---|---|`,
   ...rows.map((x) => x.error ? `| ${x.t} | Fehler: ${x.error} |||||||||||| ` :
-    `| ${x.t} | ${x.type} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
+    `| ${x.t} | ${x.type} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedKind === "pb" ? "ROE " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
 ].join("\n");
 console.log(md);
 if (args.includes("--methods")) for (const x of rows) if (!x.error) console.log(`\n${x.t}: ${x.methods}`);

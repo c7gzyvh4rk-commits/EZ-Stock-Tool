@@ -551,6 +551,86 @@ test("JPM: Buchwert je Stammaktie = (Eigenkapital − Vorzugsaktien zum Bilanzbu
   assert.ok(near(y.roe, y.netIncomeCommon / ((p.equityCommon + y.equityCommon) / 2), 1e-12));
 });
 
+test("Banken-Rückrechnung = gerechtfertigtes KBV rückwärts (JPM-Rundreise)", () => {
+  const r = run("JPM"), im = r.val.implied, a = r.val.assumptions;
+  const gOf = (rr) => Math.min(0.03, rr - 0.02);
+  assert.equal(im.kind, "pb");
+  assert.ok(im.inRange);
+  assert.equal(im.cagr, undefined, "kein Gewinn-DCF im Reverse-Teil");
+  assert.ok(!im.bigCo);
+  assert.ok(near(im.pb, r.price / a.bvps, 1e-9), "Markt-KBV auf den Buchwert der Stammaktionäre");
+  assert.ok(near(im.r, r.val.r, 1e-12) && near(im.g, gOf(im.r), 1e-12));
+  // vorwärts eingesetzt ergibt der eingepreiste ROE genau das Markt-KBV
+  assert.ok(near((im.roeImpl - im.g) / (im.r - im.g), im.pb, 1e-9));
+  // implizite Eigenkapitalkosten: g hängt von r ab, deshalb numerisch gelöst
+  const gi = gOf(im.rImpl);
+  assert.ok(near((im.roe5 - gi) / (im.rImpl - gi), im.pb, 1e-6));
+  // Rundreise über den Kurs: Kurs = Basiswert des KBV-Modells -> ROE = 5J-Median und r = Modell-r
+  const mid = r.val.methods.find((m) => m.key === "pbJust").mid;
+  const r2 = runWith("JPM", { price: mid }), im2 = r2.val.implied;
+  assert.ok(im2.inRange);
+  assert.ok(near(im2.roeImpl, im2.roe5, 1e-6));
+  assert.ok(near(im2.rImpl, im2.r, 1e-6));
+  // Chance/Risiko nur bei > 3 Pp. Abstand zum 5J-Median
+  const gap = im.roeImpl - im.roe5;
+  const hasRisk = r.rc.risks.some((x) => x.title === "Hohe Erwartungen eingepreist");
+  const hasChance = r.rc.chances.some((x) => x.title === "Niedrige Erwartungen eingepreist");
+  assert.equal(hasRisk, gap > 0.03);
+  assert.equal(hasChance, gap < -0.03);
+});
+
+test("Banken-Rückrechnung: Markt-KBV außerhalb 0,3–4 -> außerhalb des Modellbereichs", () => {
+  const base = run("JPM");
+  for (const price of [base.price * 10, base.price * 0.05]) {
+    const r = runWith("JPM", { price }), im = r.val.implied;
+    assert.equal(im.kind, "pb");
+    assert.ok(im.pb > 4 || im.pb < 0.3, `KBV ${im.pb}`);
+    assert.equal(im.inRange, false);
+    assert.equal(im.roeImpl, undefined);
+    assert.equal(im.rImpl, undefined);
+    assert.ok(!r.rc.risks.some((x) => x.title === "Hohe Erwartungen eingepreist"));
+    assert.ok(!r.rc.chances.some((x) => x.title === "Niedrige Erwartungen eingepreist"));
+  }
+});
+
+test("Urteil nennt Abstand zum Basiswert und Spanne (TDG: „Teuer“ trotz deutlichem Abstand)", () => {
+  const r = run("TDG"), vd = r.val.verdict, I = r.val.intrinsic;
+  assert.equal(vd.label, "Teuer");
+  assert.ok(near(vd.dist.rel, r.price / I.mid - 1, 1e-12));
+  assert.ok(vd.dist.rel > 0.5, "Kurs deutlich über dem Basiswert, obwohl nur „Teuer“");
+  assert.match(vd.dist.text, /^Kurs \d+ % über dem Basiswert von \$[\d.]+, Spanne \$[\d.]+–\$[\d.]+$/);
+  const jpm = run("JPM").val.verdict;
+  assert.match(jpm.dist.text, /unter dem Basiswert/);
+  // Blocker: kein Abstand ausweisen
+  assert.ok(run("F").val.verdict.unreliable);
+});
+
+test("Konfidenz: nachvollziehbare Abzüge, Blocker ersetzen alle anderen", () => {
+  for (const t of ["NVDA", "KO", "TDG", "INTU", "JPM", "AAPL", "XOM", "PLTR"]) {
+    const r = run(t);
+    const score = 3 - r.confParts.reduce((a, [, p]) => a + p, 0);
+    assert.ok(near(score, r.confScore, 1e-12), t);
+    assert.equal(r.confidence, score >= 2.5 ? "hoch" : score >= 1.5 ? "mittel" : "niedrig", t);
+  }
+  const f = run("F");
+  assert.deepEqual(f.confParts, [["Blocker (keine belastbare Bewertung)", 3]]);
+  assert.equal(f.confidence, "niedrig");
+});
+
+test("Größen-Check nur bei eingepreister Umsatz-CAGR (gleiche Messgröße und Laufzeit)", () => {
+  for (const t of ["NVDA", "KO", "INTC", "AAPL", "XOM", "MCD", "PLTR", "TDG", "JPM"]) {
+    const r = run(t), im = r.val.implied;
+    const flagged = r.rc.risks.some((x) => x.title === "Anspruchsvoll für diese Unternehmensgröße");
+    if (im.bigCo) assert.equal(im.kind, "rev", t);
+    if (flagged) assert.ok(im.bigCo, t);
+    if (im.kind === "cf") assert.ok(!im.bigCo, `${t}: Cashflow-CAGR wird nicht mit einer Umsatz-Faustregel verglichen`);
+  }
+  const nv = run("NVDA").val.implied;
+  assert.ok(nv.kind === "rev" && nv.bigCo && nv.cagr > 0.1);
+  const txt = run("NVDA").rc.risks.find((x) => x.title === "Anspruchsvoll für diese Unternehmensgröße");
+  if (txt) { assert.match(txt.text, /Faustregel/); assert.doesNotMatch(txt.text, /Mauboussin/); }
+});
+
 test("Mischkonzern (BRK): Beteiligungsgewinne bereinigt, keine belastbare Standardbewertung", () => {
   const r = run("BRK-B");
   assert.ok(r.cls.holding);
