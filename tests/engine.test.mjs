@@ -570,6 +570,40 @@ test("Wertpapiere: Überlappungen werden nicht doppelt gezählt, nur US-Dollar-W
   assert.ok(near(u.ttm.cashAll, k.ttm.cashAll, 1));
 });
 
+const CAPEX_TAGS = ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets", "PaymentsForCapitalImprovements",
+  "PaymentsToAcquireOtherPropertyPlantAndEquipment", "PaymentsToAcquirePropertyPlantAndEquipmentAndIntangibleAssets"];
+
+test("Capex unbekannt (INTU, KO): kein freier Cashflow, kein FCF-Modell, Konfidenz sinkt, Hinweis sichtbar", () => {
+  for (const t of ["INTU", "KO"]) {
+    assert.equal(run(t).confidence, "hoch", `${t}: Ausgangslage`);
+    const f = structuredClone(fx(t).facts);
+    for (const k of CAPEX_TAGS) delete f.facts["us-gaap"][k];
+    const r = runWith(t, { facts: f });
+    assert.equal(r.ttm.capexStatus, "unknown");
+    assert.ok(r.years.every((y) => y.capexStatus === "unknown"));
+    assert.ok(!Engine.isNum(r.ttm.fcf) && !Engine.isNum(r.ttm.fcfAdj) && !Engine.isNum(r.ttm.fcff), "Capex wird nicht als 0 angenommen");
+    assert.ok(!r.val.methods.some((m) => ["dcf", "dcfRev", "fcfy"].includes(m.key)), "keine FCF-basierte Methode");
+    assert.equal(r.val.intrinsic, null, "kein (höherer) innerer Wert ohne Capex");
+    assert.match(r.val.assumptions.dcfInvalid, /Capex/);
+    assert.ok(r.dataIssues.some((s) => s.startsWith("Capex im TTM nicht gefunden")));
+    assert.notEqual(r.confidence, "hoch");
+    const fy = r.metrics.valuation.find((m) => m.label === "FCF-Rendite (nach SBC)");
+    assert.ok(!Engine.isNum(fy.value));
+    assert.equal(fy.sub, "Capex unbekannt");
+  }
+});
+
+test("Capex: gemeldete 0 bleibt ‚gemeldet‘ und wird weder geschätzt noch angemahnt", () => {
+  const f = structuredClone(fx("KO").facts);
+  const g = f.facts["us-gaap"];
+  for (const k of CAPEX_TAGS) if (g[k]) for (const arr of Object.values(g[k].units)) for (const e of arr) e.val = 0;
+  const r = runWith("KO", { facts: f });
+  assert.equal(r.ttm.capexStatus, "reported");
+  assert.equal(r.ttm.capex, 0);
+  assert.ok(near(r.ttm.fcf, r.ttm.ocf, 1e-6));
+  assert.ok(!r.dataIssues.some((s) => /Capex/.test(s)));
+});
+
 test("Nicht mehr gemeldete Wertpapiere: Basisfall ohne sie, letzter Wert nur als Alternativszenario", () => {
   const f = structuredClone(fx("NVDA").facts);
   const g = f.facts["us-gaap"];

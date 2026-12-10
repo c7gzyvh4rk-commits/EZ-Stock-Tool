@@ -619,7 +619,10 @@ const Engine = (() => {
     r.gp = isNum(r.grossProfit) ? r.grossProfit : (isNum(r.revenue) && isNum(r.cogs) ? r.revenue - r.cogs : NaN);
     r.ebit = isNum(r.opIncome) ? r.opIncome : (isNum(r.pretax) ? r.pretax + nz(r.interest) - (r.niAdj ? nz(r.eqGain) : 0) : NaN);
     r.ebitda = isNum(r.ebit) ? r.ebit + nz(r.da) : NaN;
-    r.fcf = isNum(r.ocf) ? r.ocf - nz(r.capex) : NaN;
+    // Capex-Status: gemeldet (auch 0), geschätzt (Capex-Quote) oder unbekannt. Unbekannt heißt nicht 0:
+    // ohne Capex gibt es keinen freien Cashflow.
+    r.capexStatus = r.capexEst ? "estimated" : isNum(r.capex) ? "reported" : "unknown";
+    r.fcf = isNum(r.ocf) && r.capexStatus !== "unknown" ? r.ocf - r.capex : NaN;
     r.fcfAdj = isNum(r.fcf) ? r.fcf - nz(r.sbc) : NaN;
     // Liquidität: Cash + kurzfristige + langfristige liquide Wertpapiere. Stammt der kurzfristige Wert aus einem
     // Gesamt-Tag (kurz- und langfristig zusammen), sind die langfristigen schon enthalten (Überlappung).
@@ -1099,12 +1102,18 @@ const Engine = (() => {
 
     // --- primäres DCF: raw(g, Margen-/Niveau-Faktor, Abzinsung) -> Barwert-Objekt
     let primary = null;
+    // Ohne Capex kein freier Cashflow: TTM und alle Vorjahre unbekannt -> kein DCF (statt Capex = 0)
+    const capexUnknown = ttm.capexStatus === "unknown" && years.every((y) => y.capexStatus === "unknown");
+    const capexTxt = "Kein DCF: Die Investitionsausgaben (Capex) sind in den SEC-Standarddaten nicht ermittelbar. Ohne sie lässt sich kein freier Cashflow berechnen; sie werden nicht als 0 angenommen.";
     if (["quality", "value", "cyclical"].includes(type) && cfNorm > 0) {
       primary = { key: "dcf", raw: (g, mF, d = disc) => dcfFcf(cfNorm * mF, g, gT, d),
         name: `DCF (${cyc ? "normalisierter " : ""}${cfLabel})`, note: `Start-Cashflow ${fmtM(cfNorm)}, Wachstum ${fmtP(gBase)} → ${fmtP(gT)}, ${discTxt}, ${bridgeTxt}` };
     }
-    if (["growth", "cyclical_growth", "unprofitable"].includes(type) && ttm.revenue > 0) {
-      const m0 = isNum(ttm[cfMK]) ? ttm[cfMK] : 0;
+    // Startmarge: TTM; fehlt sie, der Median der bekannten letzten 5 Jahre – nie stillschweigend 0
+    const knownM = last5.map((y) => y[cfMK]).filter(isNum);
+    const m0 = isNum(ttm[cfMK]) ? ttm[cfMK] : knownM.length ? median(knownM) : NaN;
+    if (["growth", "cyclical_growth", "unprofitable"].includes(type) && ttm.revenue > 0 && isNum(m0)) {
+      if (!isNum(ttm[cfMK])) assumptions.m0Note = `Startmarge aus dem Median der bekannten Jahre (${fmtP(m0)}), da der TTM-Wert fehlt`;
       let mT;
       if (type === "cyclical_growth") mT = isNum(medCfM5) ? mean([medCfM5, Math.max(m0, medCfM5)]) : m0;
       else if (type === "growth") mT = Math.max(m0, isNum(medCfM5) ? medCfM5 : m0);
@@ -1114,8 +1123,9 @@ const Engine = (() => {
       Object.assign(assumptions, { m0, mT, ramp });
       primary = { key: "dcfRev", raw: (g, mF, d = disc) => dcfRevenue(ttm.revenue, g, gT, m0, mT * mF, d, ramp),
         name: `DCF (Umsatzpfad × ${useFcff ? "FCFF-Marge" : "FCF-Marge nach Zinsen und SBC"})`,
-        note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, Marge ${fmtP(m0)} → ${fmtP(mT)}, ${discTxt}, ${bridgeTxt}` };
+        note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, Marge ${fmtP(m0)} → ${fmtP(mT)}, ${discTxt}, ${bridgeTxt}${assumptions.m0Note ? "; " + assumptions.m0Note : ""}` };
     }
+    if (!primary && capexUnknown && ["quality", "value", "cyclical", "growth", "cyclical_growth", "unprofitable"].includes(type)) assumptions.dcfInvalid = capexTxt;
     let primaryDcf = null; // (Szenario, Abzinsung) -> Wert je Aktie
     if (primary) {
       primaryDcf = (s, d = disc) => ps(primary.raw(s.g, s.m, d).pv - bridge);
@@ -1409,7 +1419,8 @@ const Engine = (() => {
         tip: "Unternehmenswert (inkl. Nettoschulden) / operativer Gewinn. Einer der robustesten Value-Faktoren (Greenblatt 2005; Loughran & Wellman 2011; Gray & Carlisle 2012). Grün < 12x, rot > 20x." + evLim });
       const fy = div(ttm.fcfAdj, mcap);
       if (!reit) M("valuation", { label: "FCF-Rendite (nach SBC)", value: fy, fmt: "%", light: light(fy, (v) => v > 0.06, (v) => v < 0.03), pct: pctRank(H("fcfYield"), fy), invPct: true,
-        tip: "Freier Cashflow (operativer CF − Capex − aktienbasierte Vergütung) / Marktkapitalisierung. SBC wird abgezogen, weil sie Aktionäre real verwässert. Grün > 6 %, rot < 3 %." + (ttm.capexEst ? " Hinweis: Capex geschätzt." : "") });
+        sub: ttm.capexStatus === "unknown" ? "Capex unbekannt" : ttm.capexStatus === "estimated" ? "Capex geschätzt" : "",
+        tip: "Freier Cashflow (operativer CF − Capex − aktienbasierte Vergütung) / Marktkapitalisierung. SBC wird abgezogen, weil sie Aktionäre real verwässert. Grün > 6 %, rot < 3 %." + (ttm.capexStatus === "estimated" ? " Hinweis: Capex geschätzt." : ttm.capexStatus === "unknown" ? " Capex in den SEC-Daten nicht gefunden: kein Wert (Capex wird nicht als 0 angenommen)." : "") });
     }
     const shy = div(nz(ttm.dividends) + nz(ttm.buybacks) - nz(ttm.issuance), mcap);
     M("valuation", { label: "Shareholder Yield", value: shy, fmt: "%", light: light(shy, (v) => v > 0.05, (v) => v < 0.015),
@@ -1508,7 +1519,7 @@ const Engine = (() => {
       M("growth", { label: "FFO/Aktie CAGR 5J", value: ffo5, fmt: "%s", light: light(ffo5, (v) => v > 0.04, (v) => v < 0.01), tip: "Wachstum der FFO je Aktie – wichtiger als absolutes Wachstum, da REITs ständig neue Aktien ausgeben." });
     }
     if (type === "growth" || type === "cyclical_growth" || type === "unprofitable") {
-      const r40 = nz(s.g3) + nz(ttm.fcfMargin);
+      const r40 = isNum(s.g3) && isNum(ttm.fcfMargin) ? s.g3 + ttm.fcfMargin : NaN;
       const sw = sicI && sicI.sic >= 7370 && sicI.sic <= 7379;
       M("growth", { label: "Rule of 40", value: r40, fmt: "%", light: sw ? light(r40, (v) => v >= 0.4, (v) => v < 0.25) : "n", sub: sw ? "" : "nur Info (keine Software)",
         tip: "Umsatzwachstum (3J) + FCF-Marge nach SBC. Heuristik für Software-/SaaS-Unternehmen: ≥ 40 % gilt als gesunde Balance aus Wachstum und Profitabilität." + (sw ? "" : " Außerhalb von Software (SIC 737x) gibt es dafür keinen belastbaren Maßstab, daher ohne Ampel.") });
@@ -1720,7 +1731,18 @@ const Engine = (() => {
     const issues = [];
     if (fund.shareScaleFixed.length) issues.push(`Aktienanzahl vom Emittenten in Mio./Tsd. statt Stück gemeldet (${fund.shareScaleFixed.length} Perioden, zuletzt ${fund.shareScaleFixed[fund.shareScaleFixed.length - 1]}) – anhand Gewinn/EPS bzw. Deckblatt-Aktienzahl korrigiert`);
     if (years.length < 6) issues.push(`nur ${years.length} Geschäftsjahre in den SEC-Daten`);
-    if (capexEst.length) issues.push(`Capex für ${capexEst.includes("TTM") ? "" : "GJ "}${yearSpan(capexEst)} aus der mittleren Capex-Quote geschätzt (firmeneigene XBRL-Tags)${capexEst.includes("TTM") ? "" : "; TTM und übrige Jahre gemeldet"}`);
+    // Capex: unbekannt/geschätzt im TTM wird gesondert abgezogen (nicht über die pauschale Zahl der Hinweise).
+    // Banken/Versicherer und REITs werden ohne freien Cashflow bewertet: dort kein Abzug.
+    const fcfRelevant = !["financial", "reit"].includes(cls.type);
+    const capexPenalty = !fcfRelevant ? 0 : ttm.capexStatus === "unknown" ? 1 : ttm.capexStatus === "estimated" ? 0.5 : 0;
+    const capexIssues = [];
+    if (ttm.capexStatus === "unknown" && fcfRelevant) capexIssues.push("Capex im TTM nicht gefunden und nicht schätzbar – kein freier Cashflow (Capex wird nicht als 0 angenommen), FCF-basierte Methoden entfallen");
+    // geschätzte Vorjahre bei gemeldetem TTM zählen wie bisher als gewöhnlicher Hinweis
+    if (capexEst.length) (capexEst.includes("TTM") ? capexIssues : issues).push(`Capex für ${capexEst.includes("TTM") ? "" : "GJ "}${yearSpan(capexEst)} aus der mittleren Capex-Quote geschätzt (firmeneigene XBRL-Tags)${capexEst.includes("TTM") ? "" : "; TTM und übrige Jahre gemeldet"}`);
+    const unkYears = years.filter((y) => y.capexStatus === "unknown").map((y) => y.end.slice(0, 4));
+    if (fcfRelevant && unkYears.length && ttm.capexStatus !== "unknown") issues.push(`Capex für GJ ${yearSpan(unkYears)} unbekannt – freier Cashflow dieser Jahre nicht berechnet`);
+    // SBC: fehlt im TTM, obwohl Vorjahre sie melden -> FCF nach SBC evtl. zu hoch
+    if (!isNum(ttm.sbc) && years.slice(-3).some((y) => isNum(y.sbc) && y.sbc > 0)) issues.push("aktienbasierte Vergütung (SBC) im TTM nicht gefunden, in Vorjahren gemeldet – FCF nach SBC evtl. zu hoch");
     if (ttm.stInvStale) issues.push(`Wertpapiere seit ${ttm.stInvStale.since} nicht mehr als Standard-Tag gemeldet (zuletzt ${fmtM(ttm.stInvStale.lastVal)}) – Nettoverschuldung vermutlich zu hoch`);
     const filings = filingStatus(submissions, ttm.end);
     if (filings && filings.staleCache) issues.push(`SEC-Daten enden ${ttm.end}, es liegt aber bereits ein ${filings.periodic.form} für ${filings.periodic.reportDate} vor (veralteter Cache?)`);
@@ -1745,9 +1767,10 @@ const Engine = (() => {
     // Fehlt der Quervergleich mit vergleichbaren Multiples (Strukturbruch), sinkt die Konfidenz mindestens um 0,5
     const methodPenalty = Math.max(spread > 0.5 ? 1 : spread > 0.3 ? 0.5 : 0, dv > 0.5 ? 1 : dv > 0.3 ? 0.5 : 0, val.relLimit ? 0.5 : 0);
     let conf = 3 - Math.min(2, issues.length * 0.5) - methodPenalty - (cls.type === "unprofitable" ? 1 : 0) - (ttm.debtProxy ? 1 : 0) - (ttm.stInvStale ? 0.5 : 0) - (val.intrinsic ? 0 : 0.5)
-      - (A.warn.some((w) => w.code === "tight") ? 0.5 : 0);
+      - (A.warn.some((w) => w.code === "tight") ? 0.5 : 0) - capexPenalty;
     if (blockers.length) conf = 0;
     const confidence = conf >= 2.5 ? "hoch" : conf >= 1.5 ? "mittel" : "niedrig";
+    issues.unshift(...capexIssues);
 
     return {
       ticker, name: (submissions && submissions.name) || facts.entityName, sic: sicI.sic, sicDesc: submissions && submissions.sicDescription,
@@ -2209,8 +2232,8 @@ const Engine = (() => {
     const yrs = res.years.slice(-10);
     const lbl = (y) => y.end.slice(0, 4);
     const histTable = `<div class="tscroll"><table><thead><tr><th>GJ-Ende</th>${yrs.map((y) => `<th>${y.end}</th>`).join("")}<th>TTM</th></tr></thead><tbody>
-      ${[["Umsatz", "revenue", fmtM], ["EBIT", "ebit", fmtM], ["Nettogewinn", "netIncome", fmtM], ["EPS (verw.)", "eps", (x) => isNum(x) ? nf(2).format(x) : "–"], ["Oper. Cashflow", "ocf", fmtM], ["Capex", "capex", fmtM], ["SBC", "sbc", fmtM], ["FCF nach SBC", "fcfAdj", fmtM], ["Eigenkapital", "equity", fmtM], ["Nettoverschuldung", "netDebt", fmtM], ["Aktien (verw.)", "sharesDil", (x) => isNum(x) ? nf(0).format(x / 1e6) + " Mio." : "–"], ["ROIC", "roic", fmtP], ["Oper. Marge", "opMargin", fmtP]]
-        .map(([n, k, fm]) => `<tr><td>${n}</td>${yrs.map((y) => `<td>${fm(y[k])}</td>`).join("")}<td>${fm(res.ttm[k])}</td></tr>`).join("")}
+      ${[["Umsatz", "revenue", fmtM], ["EBIT", "ebit", fmtM], ["Nettogewinn", "netIncome", fmtM], ["EPS (verw.)", "eps", (x) => isNum(x) ? nf(2).format(x) : "–"], ["Oper. Cashflow", "ocf", fmtM], ["Capex", "capex", (x, y) => y.capexStatus === "unknown" ? "unbekannt" : fmtM(x) + (y.capexStatus === "estimated" ? " (geschätzt)" : "")], ["SBC", "sbc", fmtM], ["FCF nach SBC", "fcfAdj", fmtM], ["Eigenkapital", "equity", fmtM], ["Nettoverschuldung", "netDebt", fmtM], ["Aktien (verw.)", "sharesDil", (x) => isNum(x) ? nf(0).format(x / 1e6) + " Mio." : "–"], ["ROIC", "roic", fmtP], ["Oper. Marge", "opMargin", fmtP]]
+        .map(([n, k, fm]) => `<tr><td>${n}</td>${yrs.map((y) => `<td>${fm(y[k], y)}</td>`).join("")}<td>${fm(res.ttm[k], res.ttm)}</td></tr>`).join("")}
       </tbody></table></div>`;
 
     const a = v.assumptions;
