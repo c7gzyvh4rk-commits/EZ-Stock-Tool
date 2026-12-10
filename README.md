@@ -248,7 +248,7 @@ node tools/report.mjs                           # Bewertungsübersicht aller Fix
 node tools/report.mjs --html alt.html           # dieselbe Übersicht mit einem älteren Stand der Engine
 ```
 
-`docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026.
+`docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
 
 ```
 public/index.html            Die komplette App (UI + Engine + Damodaran-Snapshot), eine Datei
