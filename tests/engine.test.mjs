@@ -429,12 +429,36 @@ test("Kapitalarme Finanzwerte: HLNE als Vermögensverwalter, nicht über Bank-KB
   assert.ok(r.blockers.some((b) => b.includes("Aktienanzahl")));
 });
 
+// letzter eingereichter Wert eines Tags zu einem Stichtag direkt aus der Fixture (USD)
+const rawAt = (t, tag, end) => {
+  const a = (fx(t).facts.facts["us-gaap"][tag] || { units: { USD: [] } }).units.USD.filter((e) => e.end === end && !e.start);
+  return a.length ? a.reduce((p, e) => (e.filed > p.filed ? e : p)).val : NaN;
+};
+
 test("Banken bleiben beim Buchwertansatz (JPM)", () => {
   const r = run("JPM");
   assert.equal(r.cls.finSub.kind, "bank");
   assert.equal(r.cls.type, "financial");
   assert.ok(r.val.methods.some((m) => m.key === "pbJust"));
   assert.equal(r.blockers.length, 0);
+});
+
+test("JPM: Buchwert je Stammaktie = (Eigenkapital − Vorzugsaktien zum Bilanzbuchwert) / Aktien, laut Fixture", () => {
+  const r = run("JPM"), d = r.ttm.balanceDate;
+  const eq = rawAt("JPM", "StockholdersEquity", d);
+  const pref = rawAt("JPM", "PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount", d);
+  const liq = rawAt("JPM", "PreferredStockLiquidationPreferenceValue", d);
+  assert.ok(eq > 300e9 && pref > 20e9 && liq > pref, "Fixture enthält Eigenkapital, Buchwert und (höhere) Liquidationspräferenz");
+  assert.equal(r.ttm.prefUsed, pref, "Bilanzbuchwert, nicht die Liquidationspräferenz");
+  assert.ok(near(r.val.assumptions.bvps, (eq - pref) / r.shares, 1e-9));
+  assert.ok(r.val.methods.find((m) => m.key === "pbJust").note.includes("Vorzugsaktien"));
+  // KBV-Kennzahl und historisches KBV auf dieselbe Basis
+  const kbv = r.metrics.valuation.find((m) => m.label.startsWith("Kurs/Buchwert"));
+  assert.ok(near(kbv.value, r.val.mcap / (eq - pref), 1e-9));
+  // ROE der Stammaktionäre: Gewinn nach Vorzugsdividenden
+  const y = r.years[r.years.length - 1], p = r.years[r.years.length - 2];
+  assert.ok(y.prefDivUsed > 0 && near(y.netIncomeCommon, y.netIncome - y.prefDivUsed, 1));
+  assert.ok(near(y.roe, y.netIncomeCommon / ((p.equityCommon + y.equityCommon) / 2), 1e-12));
 });
 
 test("Mischkonzern (BRK): Beteiligungsgewinne bereinigt, keine belastbare Standardbewertung", () => {
@@ -489,12 +513,118 @@ test("INTC: Verlustjahr wird über normalisierte Margen bewertet, kein Absturz",
 test("Brücke: FCFF-DCF zieht die Nettoverschuldung genau einmal ab; EK-DCF addiert nur Cash", () => {
   const k = run("KO"), ak = k.val.assumptions;
   assert.equal(ak.useFcff, true);
-  assert.equal(ak.bridge, k.ttm.netDebt);
+  // weitere Ansprüche (hier Minderheiten) kommen getrennt hinzu, die Nettoverschuldung genau einmal
+  assert.ok(near(ak.bridge, k.ttm.netDebt + ak.claims.total, 1e-9));
   const dcf = k.val.methods.find((m) => m.key === "dcf");
-  assert.ok(near(dcf.mid, (ak.dcfBase.pv - k.ttm.netDebt) / k.shares, 1e-6));
+  assert.ok(near(dcf.mid, (ak.dcfBase.pv - k.ttm.netDebt - ak.claims.total) / k.shares, 1e-6));
   const p = run("PLTR"), ap = p.val.assumptions;
   assert.equal(ap.useFcff, false);
-  assert.ok(near(ap.bridge, -p.ttm.cashAll, 1e-6), "Schulden stecken in den Zinsen und werden nicht erneut abgezogen");
+  assert.ok(near(ap.bridge, -p.ttm.cashAll + ap.claims.total, 1e-6), "Schulden stecken in den Zinsen und werden nicht erneut abgezogen");
+  assert.ok(!ap.bridgeItems.some((x) => x.key === "debt" && x.status === "applied"));
+});
+
+test("Überleitung: Summe der angewendeten Zeilen ergibt den DCF-Wert je Aktie; EV mit denselben Ansprüchen", () => {
+  for (const t of ["NVDA", "KO", "TDG", "INTU", "DECK", "INTC", "PLTR", "AAPL", "XOM", "MCD"]) {
+    const r = run(t), A = r.val.assumptions;
+    const m = r.val.methods.find((x) => x.key === "dcf" || x.key === "dcfRev");
+    assert.ok(A.bridgeItems, t);
+    const s = A.bridgeItems.filter((x) => x.status === "applied").reduce((a, x) => a + x.value, 0);
+    assert.ok(near(s / r.shares, m.mid, 1e-6 * m.mid), `${t}: ${s / r.shares} vs ${m.mid}`);
+    for (const x of A.bridgeItems.filter((x) => !x.key.startsWith("pv") && x.key !== "debt")) assert.ok(x.tag && x.end, `${t}: ${x.key} mit Tag und Stichtag`);
+    // EV = Börsenwert + Nettoverschuldung + dieselben Ansprüche
+    const cE = Engine.claimsOf(r.ttm, A.tM, true);
+    assert.ok(near(r.val.ev, r.val.mcap + r.ttm.netDebt + cE.total, 1));
+  }
+});
+
+test("Minderheiten (INTC): 16,6 Mrd. $ werden abgezogen, auch im EV und in der Reverse-Rechnung", () => {
+  const r = run("INTC"), A = r.val.assumptions;
+  assert.equal(r.ttm.balanceDate, "2026-09-26");
+  assert.equal(A.claims.nci, rawAt("INTC", "MinorityInterest", "2026-09-26"));
+  assert.ok(near(A.claims.nci, 16.642e9, 1e6));
+  const row = A.bridgeItems.find((x) => x.key === "nci");
+  assert.equal(row.status, "applied"); assert.equal(row.tag, "MinorityInterest"); assert.equal(row.end, "2026-09-26");
+  // Reverse-DCF: das eingepreiste Wachstum reproduziert den Börsenwert inkl. Ansprüchen
+  const imp = r.val.implied;
+  assert.ok(imp && !imp.unsolved);
+  const pv = Engine.dcfFcf(imp.base0, imp.g0, A.gT, A.disc).pv;
+  assert.ok(near(pv - A.bridge, r.val.mcap, 1e-6 * r.val.mcap));
+  // Pensionssaldo: nur zum Geschäftsjahresende gemeldet, ≤ 380 Tage alt -> übernommen (nach Steuern)
+  assert.equal(r.ttm.src.pensionFunded.end, "2025-12-27");
+  assert.ok(near(A.claims.pension, -rawAt("INTC", "DefinedBenefitPlanFundedStatusOfPlan", "2025-12-27") * (1 - A.tM), 1));
+});
+
+test("Prüfregel Einheit/Stichtag: fremde Währung und veraltete Werte werden nicht übernommen, sondern gemeldet", () => {
+  const base = run("INTC");
+  // Einheit: Minderheiten nur in EUR -> nicht übernommen
+  const fE = structuredClone(fx("INTC").facts);
+  const mi = fE.facts["us-gaap"].MinorityInterest;
+  mi.units = { EUR: mi.units.USD };
+  const rE = runWith("INTC", { facts: fE });
+  assert.equal(rE.val.assumptions.claims.nci, 0);
+  // Stichtag: letzter Wert ein Quartal vor dem Bilanzstichtag -> nicht abgezogen, Datenhinweis (wesentlich)
+  const fS = structuredClone(fx("INTC").facts);
+  fS.facts["us-gaap"].MinorityInterest.units.USD = fS.facts["us-gaap"].MinorityInterest.units.USD.filter((e) => e.end < "2026-09-01");
+  const rS = runWith("INTC", { facts: fS });
+  assert.equal(rS.val.assumptions.claims.nci, 0);
+  assert.equal(rS.ttm.src.nci.status, "stale");
+  assert.ok(rS.dataIssues.some((s) => s.startsWith("Minderheitsanteile zuletzt am 2026-06-27")));
+  assert.equal(rS.val.assumptions.bridgeItems.find((x) => x.key === "nci").status, "shown");
+  assert.ok(rS.val.intrinsic.mid > base.val.intrinsic.mid);
+  // Pensionssaldo älter als 380 Tage -> nicht übernommen
+  const fP = structuredClone(fx("INTC").facts);
+  for (const t of ["DefinedBenefitPlanFundedStatusOfPlan", "PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent"])
+    fP.facts["us-gaap"][t].units.USD = fP.facts["us-gaap"][t].units.USD.filter((e) => e.end < "2025-06-01");
+  assert.equal(runWith("INTC", { facts: fP }).val.assumptions.claims.pension, 0);
+});
+
+test("Prüfregel Überlappung: Eigenkapital inkl. Minderheiten, Pensionen in geschätzten Schulden, Liquidationspräferenz", () => {
+  const mk = (o) => Engine.derive({ revenue: 100, ocf: 20, capex: 5, netIncome: 10, cash: 10, debt: 50, ...o });
+  // Eigenkapital-Tag inkl. Minderheiten: diese stecken im Buchwert und gehören nicht den Stammaktionären
+  assert.equal(mk({ equity: 100, equityTag: "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest", nci: 10, pref: 5 }).equityCommon, 85);
+  assert.equal(mk({ equity: 100, equityTag: "StockholdersEquity", nci: 10, pref: 5 }).equityCommon, 95);
+  // Pensionsdefizit: bei geschätzten Schulden nur dort, wo diese abgezogen werden (EV), nicht doppelt
+  const p = mk({ equity: 100, pensionFunded: -8, debtProxy: true });
+  assert.equal(p.pensionDeficit, 8);
+  assert.equal(Engine.claimsOf(p, 0.25, true).pension, 0);
+  assert.equal(Engine.claimsOf(p, 0.25, false).pension, 6);
+  // überdeckte Pläne: kein Abzug, auch wenn eine Brutto-Verbindlichkeit gemeldet ist
+  assert.equal(mk({ equity: 100, pensionFunded: 3, pensionLiab: 2 }).pensionDeficit, 0);
+  // Liquidationspräferenz allein ist kein Bilanzbuchwert
+  assert.equal(mk({ equity: 100, prefLiq: 7 }).prefUsed, 0);
+  // Minderheiten: Gesamt-Tag schlägt die Summe der Teile (keine Doppelzählung kündbarer Anteile)
+  assert.equal(mk({ equity: 100, nciTotal: 12, nci: 10, nciRedeemable: 2 }).nciUsed, 12);
+  assert.equal(mk({ equity: 100, nci: 10, nciRedeemable: 2 }).nciUsed, 12);
+});
+
+test("Bereits im Cashflow: Zinserträge und at-equity-Ausschüttungen werden aus der DCF-Basis herausgerechnet", () => {
+  const k = run("KO"), y = k.ttm;
+  assert.equal(y.intIncStatus, "ok");
+  assert.ok(near(y.fcffOp, y.fcff - y.intInc * (1 - y.taxRate), 1));
+  assert.ok(k.val.assumptions.cfAdjust.some((x) => x.key === "intInc" && x.status === "applied" && x.tag === "InvestmentIncomeInterest"));
+  // KO: at-equity-Beteiligungen ohne gemeldete Ausschüttungen -> nur ausgewiesen, nicht addiert
+  const eqRow = k.val.assumptions.bridgeItems.find((x) => x.key === "eqMethod");
+  assert.equal(eqRow.status, "shown");
+  assert.equal(k.val.assumptions.claims.eqAdd, 0);
+  // mit gemeldeten Ausschüttungen: Buchwert addiert, Ausschüttungen aus der Basis entfernt
+  const f = structuredClone(fx("KO").facts);
+  const ends = k.years.slice(-4).map((x) => x.end);
+  f.facts["us-gaap"].EquityMethodInvestmentDividendsOrDistributions = { units: { USD: ends.map((e) => ({ start: String(+e.slice(0, 4) - 1) + e.slice(4), end: e, val: 1e9, fy: +e.slice(0, 4), fp: "FY", form: "10-K", filed: e.slice(0, 4) + "-12-31" })) } };
+  const r = runWith("KO", { facts: f });
+  assert.ok(r.ttm.eqMethodAdd);
+  assert.equal(r.val.assumptions.claims.eqAdd, r.ttm.eqMethod);
+  assert.ok(near(r.ttm.fcffOp, r.ttm.fcff - r.ttm.intIncAT - 1e9, 1));
+  assert.equal(r.val.assumptions.bridgeItems.find((x) => x.key === "eqMethod").status, "applied");
+  // Zinserträge mit unplausibler Rendite auf den Bestand (> 10 %): enthalten operative Zinsen -> nicht verwendet
+  const g = structuredClone(fx("KO").facts);
+  for (const e of g.facts["us-gaap"].InvestmentIncomeInterest.units.USD) e.val *= 40;
+  const q = runWith("KO", { facts: g });
+  assert.equal(q.ttm.intIncStatus, "implausible");
+  assert.equal(q.ttm.intIncAT, 0);
+  // AAPL: Tag nur bis 2023 -> im TTM unbekannt, Hinweis in der Überleitung
+  const a = run("AAPL");
+  assert.equal(a.ttm.intIncStatus, "unknown");
+  assert.ok(a.val.assumptions.cfAdjust.some((x) => x.key === "intInc" && x.status === "shown" && /doppelt/.test(x.note)));
 });
 
 test("Leasingverbindlichkeiten zählen nicht als Finanzschulden (Miete steckt im operativen Cashflow)", () => {

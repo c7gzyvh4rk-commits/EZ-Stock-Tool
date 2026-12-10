@@ -271,6 +271,12 @@ const Engine = (() => {
     sharesDil: ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted", "WeightedAverageNumberOfSharesOutstandingBasic"],
     // Wertänderungen von Aktienbeteiligungen im Ergebnis (ASC 321): nicht operativ, werden für die Bewertung herausgerechnet
     eqGain: ["EquitySecuritiesFvNiGainLoss", "EquitySecuritiesFvNiUnrealizedGainLoss"],
+    // Überleitung: Zinserträge auf Cash/Wertpapiere und Ausschüttungen von at-equity-Beteiligungen stecken im operativen Cashflow
+    intInc: ["InvestmentIncomeInterest", "InvestmentIncomeInterestAndDividend"],
+    eqDist: ["EquityMethodInvestmentDividendsOrDistributions", "ProceedsFromEquityMethodInvestmentDividendsOrDistributions"],
+    // Stammaktionäre: Gewinn nach Vorzugsdividenden
+    niCommon: ["NetIncomeLossAvailableToCommonStockholdersBasic"],
+    prefDiv: ["DividendsPreferredStock", "PreferredStockDividendsIncomeStatementImpact", "DividendsPreferredStockCash"],
   };
   const INST = {
     assets: ["Assets"],
@@ -303,11 +309,22 @@ const Engine = (() => {
     eqSec: ["EquitySecuritiesFvNi", "EquitySecuritiesFvNiCurrentAndNoncurrent"],
     eqMethod: ["EquityMethodInvestments"],
     ltInv: ["LongTermInvestments"],
+    // Ansprüche vor den Stammaktionären (Überleitung zum Wert je Stammaktie)
+    nci: ["MinorityInterest"],
+    nciRedeemable: ["RedeemableNoncontrollingInterestEquityCarryingAmount"],
+    nciTotal: ["MinorityInterestIncludingPortionAttributableToRedeemableNoncontrollingInterest"],
+    // Vorzugsaktien zum Bilanzbuchwert (inkl. Agio vor dem reinen Nennwert); die Liquidationspräferenz ist nur eine Angabe
+    pref: ["PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount", "PreferredStockIncludingAdditionalPaidInCapital", "PreferredStockValue", "PreferredStockValueOutstanding"],
+    prefLiq: ["PreferredStockLiquidationPreferenceValue"],
+    pensionFunded: ["DefinedBenefitPlanFundedStatusOfPlan"],
+    pensionLiab: ["PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent", "DefinedBenefitPensionPlanLiabilitiesNoncurrent", "LiabilityDefinedBenefitPlanNoncurrent"],
   };
   // Tags, die kurz- UND langfristige Wertpapiere zusammen enthalten: kommt stInv aus einem davon, wird ltSec nicht zusätzlich addiert
   const SEC_TOTAL_TAGS = new Set(["AvailableForSaleSecuritiesDebtSecurities"]);
-  // Bilanzposten, die nur in US-Dollar übernommen werden (Prüfregel Einheit)
-  const STRICT_USD = new Set(["ltSec"]);
+  // Posten, die nur in US-Dollar übernommen werden (Prüfregel Einheit)
+  const STRICT_USD = new Set(["ltSec", "nci", "nciRedeemable", "nciTotal", "pref", "prefLiq", "pensionFunded", "pensionLiab", "intInc", "eqDist", "niCommon", "prefDiv"]);
+  // Pensionswerte werden meist nur zum Geschäftsjahresende ermittelt: letzter Wert bis 380 Tage vor dem Bilanzstichtag
+  const ANNUAL_ONLY = new Set(["pensionFunded", "pensionLiab"]);
   const PER_SHARE = { eps: -1, dps: -1, sharesDil: 1, sharesOut: 1 };
 
   function unitEntries(facts, tag, strictUnit) {
@@ -401,7 +418,7 @@ const Engine = (() => {
     const per = [];
     for (const tag of tags) {
       if (seen.has(tag)) continue; seen.add(tag);
-      const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag);
+      const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag, STRICT_USD.has(key) ? "USD" : null);
       const map = durMap(ents, 340, 390);
       if (map.size) per.push({ tag, ents, map });
     }
@@ -529,17 +546,45 @@ const Engine = (() => {
       return { val: 0, known: false };
     };
 
+    // Prüfregel für Posten der Überleitung (Einheit USD ist über STRICT_USD schon erzwungen):
+    // Stichtag ±10 Tage zum Bilanzstichtag; Pensionswerte (meist nur zum Geschäftsjahresende) bis 380 Tage alt.
+    // Fehlt der Wert am Stichtag, wird ein früherer Wert ≠ 0 nur als Hinweis geführt, nicht übernommen.
+    const balItem = (k, end) => {
+      const map = I[k].map;
+      let v = getNear(map, end, 10);
+      if (!v && ANNUAL_ONLY.has(k)) {
+        for (const [e, x] of map) { const d = days(e, end); if (d >= -10 && d <= 380 && (!v || e > v.end)) v = x; }
+      }
+      if (v) return { val: v.val, tag: v.tag, end: v.end, status: "ok" };
+      const last = maxEnd(map);
+      if (last && last < end && days(last, end) <= 730) {
+        const x = map.get(last);
+        if (x.val !== 0) return { val: NaN, tag: x.tag, end: x.end, status: "stale", lastVal: x.val };
+      }
+      return null;
+    };
+    const CLAIM_KEYS = ["nci", "nciRedeemable", "nciTotal", "pref", "prefLiq", "pensionFunded", "pensionLiab"];
     const rec = (end, flow, instEnd) => {
       const r = { end };
       for (const k of Object.keys(FLOW)) r[k] = flow(k);
       for (const k of ["assets", "assetsCur", "liabCur", "liab", "cash", "stInv", "ltSec", "equity", "equityTotal", "goodwill", "intangibles", "retained", "sharesOut",
         "deposits", "insReserves", "finRec", "loansCur", "loansNonCur", "eqSec", "eqMethod", "ltInv"]) r[k] = instAt(k, instEnd);
-      const st = getNear(I.stInv.map, instEnd, 10);
-      r.stInvTag = st ? st.tag : null;
+      r.src = {};
+      for (const k of CLAIM_KEYS) {
+        const b = balItem(k, instEnd);
+        r[k] = b && b.status === "ok" ? b.val : NaN;
+        if (b) r.src[k] = b;
+      }
+      for (const k of ["cash", "stInv", "ltSec", "equity", "eqMethod"]) { const v = getNear(I[k].map, instEnd, 10); if (v) r.src[k] = { tag: v.tag, end: v.end, status: "ok" }; }
+      r.stInvTag = r.src.stInv ? r.src.stInv.tag : null;
+      r.equityTag = r.src.equity ? r.src.equity.tag : null;
       const d = debtAt(instEnd); r.debt = d.val; r.debtKnown = d.known; r.debtProxy = !!d.proxy;
       return r;
     };
     const years = fyEnds.map((e) => rec(e, (k) => flowAt(k, e), e));
+    // Herkunft einzelner Stromgrößen (Tag) für Überlappungsprüfung und Überleitung
+    const flowTags = (r, end) => { for (const k of ["netIncome", "intInc", "eqDist"]) { const v = getNear(F[k].map, end, 10); if (v) r.src[k] = { tag: v.tag, end: v.end, status: "ok" }; } };
+    for (const y of years) flowTags(y, y.end);
     for (const y of years) { y._rawShares = y.sharesDil; y._rawEps = y.eps; y._rawDps = y.dps; y._rawSharesOut = y.sharesOut; }
     let heur = [];
     if (!splits) heur = heuristicSplits(years);
@@ -559,6 +604,7 @@ const Engine = (() => {
     if (balEnd < lastFy) balEnd = lastFy;
     const q = latestQuarterly(F.sharesDil);
     const ttm = rec(ttmEnd, (k) => ttmFlows[k], balEnd);
+    flowTags(ttm, lastFy);
     ttm.sharesDil = q && q.end > lastFy ? q.val * splitFactorAfter(splits, q.filed) : (years.length ? years[years.length - 1].sharesDil : NaN);
     ttm.eps = div(ttm.netIncome, ttm.sharesDil);
     ttm.dps = years.length ? years[years.length - 1].dps : NaN;
@@ -636,12 +682,51 @@ const Engine = (() => {
     // FCFF (vor Zinsen): FCF nach SBC + Zinsen nach Steuern. Bei geschätzten Schulden (Proxy) bleibt es beim FCF nach Zinsen.
     r.fcff = isNum(r.fcfAdj) ? r.fcfAdj + (r.debtProxy ? 0 : nz(r.interest) * (1 - r.taxRate)) : NaN;
     r.fcffMargin = div(r.fcff, r.revenue);
+
+    // --- Überleitung zum Wert je Stammaktie (Prüfregel; Einheit und Stichtag sind in buildFundamentals geprüft)
+    // Bereits im Cashflow enthalten: Zinserträge auf Cash/Wertpapiere. Da der Bestand in der Überleitung addiert wird,
+    // werden sie nach Steuern aus der bewerteten Cashflow-Basis herausgerechnet. Rendite > 10 % auf den Bestand:
+    // Der Tag enthält vermutlich auch operative Zinsen (z. B. Kundenfinanzierung) -> nicht verwendet.
+    const cashRef = Math.max(r.cashAll, prev && isNum(prev.cashAll) ? prev.cashAll : 0);
+    r.intIncStatus = !isNum(r.intInc) ? "unknown" : r.intInc <= 0 ? "zero" : cashRef > 0 && r.intInc / cashRef <= 0.10 ? "ok" : "implausible";
+    r.intIncAT = r.intIncStatus === "ok" ? r.intInc * (1 - r.taxRate) : 0;
+    // At-equity-Beteiligungen: Ausschüttungen stecken im operativen Cashflow. Der Buchwert wird nur addiert, wenn sie
+    // bekannt sind und herausgerechnet werden; sonst wird er nur ausgewiesen.
+    r.eqMethodAdd = r.eqMethod > 0 && isNum(r.eqDist) && r.eqDist >= 0;
+    r.eqDistUsed = r.eqMethodAdd ? r.eqDist : 0;
+    const cfOut = r.intIncAT + r.eqDistUsed;
+    r.fcffOp = isNum(r.fcff) ? r.fcff - cfOut : NaN;
+    r.fcfAdjOp = isNum(r.fcfAdj) ? r.fcfAdj - cfOut : NaN;
+    r.fcffOpMargin = div(r.fcffOp, r.revenue);
+    r.fcfOpMargin = div(r.fcfAdjOp, r.revenue);
+    // Minderheiten: Gesamt-Tag (inkl. kündbarer Anteile) oder Summe der Teile; der Konzern-Cashflow enthält 100 % der Töchter.
+    r.nciUsed = isNum(r.nciTotal) ? r.nciTotal : (isNum(r.nci) || isNum(r.nciRedeemable) ? nz(r.nci) + nz(r.nciRedeemable) : NaN);
+    // Überlappung: Stammt das Eigenkapital aus dem Tag inkl. Minderheiten, stecken diese im Buchwert.
+    r.equityInclNci = r.equityTag === "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+    const nciInEq = r.equityInclNci ? (isNum(r.nci) ? r.nci : isNum(r.nciTotal) ? r.nciTotal - nz(r.nciRedeemable) : 0) : 0;
+    // Vorzugsaktien zum Bilanzbuchwert; Eigenkapital der Stammaktionäre = Eigenkapital − Vorzugsaktien (− enthaltene Minderheiten)
+    r.prefUsed = r.pref > 0 ? r.pref : 0;
+    r.equityCommon = isNum(r.equity) ? r.equity - r.prefUsed - nciInEq : NaN;
+    // Pensionsdefizit: Saldo aus Planvermögen und Verpflichtung bevorzugt, sonst die bilanzierte langfristige Verbindlichkeit.
+    // Laufende Beiträge stecken im operativen Cashflow; abgezogen wird nur das ausgewiesene Defizit.
+    // Überlappung: Bei geschätzten Schulden (Gesamt- minus kurzfristige Verbindlichkeiten) ist es dort schon enthalten.
+    r.pensionBasis = isNum(r.pensionFunded) ? "funded" : isNum(r.pensionLiab) ? "liab" : null;
+    r.pensionDeficit = r.pensionBasis === "funded" ? Math.max(0, -r.pensionFunded) : r.pensionBasis === "liab" ? Math.max(0, r.pensionLiab) : NaN;
+    // (nur für Rechnungen, die die geschätzten Schulden abziehen: EV und EV-Multiples)
+    r.pensionOverlap = !!(r.debtProxy && r.pensionDeficit > 0);
+    // Gewinn der Stammaktionäre: nach Vorzugsdividenden (Tag, sonst Differenz zum gemeldeten Gewinn für Stammaktionäre)
+    const niIsCommon = !!(r.src && r.src.netIncome && /^NetIncomeLossAvailableToCommonStockholders/.test(r.src.netIncome.tag));
+    const pdFromNi = isNum(r.niCommon) && isNum(r._niReported) && r._niReported - r.niCommon > 0 ? r._niReported - r.niCommon : NaN;
+    r.prefDivUsed = niIsCommon ? 0 : isNum(r.prefDiv) ? r.prefDiv : isNum(pdFromNi) ? pdFromNi : r.prefUsed > 0 ? NaN : 0;
+    r.netIncomeCommon = isNum(r.netIncome) ? r.netIncome - nz(r.prefDivUsed) : NaN;
+
     r.nopat = isNum(r.ebit) ? r.ebit * (1 - r.taxRate) : NaN;
     r.investedCap = nz(r.equity) + nz(r.debt) - r.cashAll;
     const icAvg = prev && prev.investedCap > 0 && r.investedCap > 0 ? (prev.investedCap + r.investedCap) / 2 : r.investedCap;
     r.roic = icAvg > 0 ? div(r.nopat, icAvg) : NaN;
-    const eqAvg = prev && prev.equity > 0 && r.equity > 0 ? (prev.equity + r.equity) / 2 : r.equity;
-    r.roe = eqAvg > 0 ? div(r.netIncome, eqAvg) : NaN;
+    // ROE der Stammaktionäre: Gewinn nach Vorzugsdividenden / Eigenkapital ohne Vorzugsaktien
+    const eqAvg = prev && prev.equityCommon > 0 && r.equityCommon > 0 ? (prev.equityCommon + r.equityCommon) / 2 : r.equityCommon;
+    r.roe = eqAvg > 0 ? div(r.netIncomeCommon, eqAvg) : NaN;
     const aAvg = prev && prev.assets > 0 ? (prev.assets + r.assets) / 2 : r.assets;
     r.roa = div(r.netIncome, aAvg);
     r.grossMargin = div(r.gp, r.revenue);
@@ -663,6 +748,18 @@ const Engine = (() => {
     const eq = nz(r.eqSec) + nz(r.eqMethod);
     const lt = isNum(r.ltInv) && isNum(r.ltSec) && r.ltInv >= r.ltSec ? r.ltInv - r.ltSec : nz(r.ltInv);
     return Math.max(lt, eq);
+  }
+
+  // Ansprüche vor den Stammaktionären (Minderheiten, Vorzugsaktien, Pensionsdefizit nach Steuern) abzüglich addierter
+  // at-equity-Beteiligungen. Gilt gleichermaßen für die DCF-Überleitung, den EV und die historischen EV-Multiples.
+  // withDebt: Die Rechnung zieht die Finanzschulden ab (FCFF-Brücke, EV). Sind diese geschätzt (langfristige
+  // Verbindlichkeiten), steckt das Pensionsdefizit schon darin und wird nicht zusätzlich gezählt.
+  function claimsOf(r, tM, withDebt = true) {
+    const nci = r.nciUsed > 0 ? r.nciUsed : 0;
+    const pref = nz(r.prefUsed);
+    const pension = r.pensionDeficit > 0 && !(withDebt && r.debtProxy) ? r.pensionDeficit * (1 - tM) : 0;
+    const eqAdd = r.eqMethodAdd ? r.eqMethod : 0;
+    return { nci, pref, pension, eqAdd, total: nci + pref + pension - eqAdd };
   }
 
   // Fehlende Capex (z. B. firmeneigene Tags) über die mittlere Capex-Quote schätzen
@@ -1028,7 +1125,6 @@ const Engine = (() => {
     const type = cls.type;
     const mcap = price * shares;
     const netDebt = ttm.netDebt;
-    const ev = mcap + netDebt;
     const ps = (equity) => equity / shares;
     const methods = [];
     const add = (m) => { if (m && isNum(m.mid) && m.mid > 0 && isNum(m.low) && isNum(m.high)) { m.low = Math.max(0, m.low); methods.push(m); } };
@@ -1038,22 +1134,29 @@ const Engine = (() => {
 
     const cc = costOfCapital(ctx, mcap);
     const { r, re, rT, disc, useFcff, gT } = cc;
-    // Brücke vom operativen Wert zum Eigenkapital:
+    // Brücke vom operativen Wert zum Eigenkapital der Stammaktionäre:
     //   FCFF (vor Zinsen) mit WACC -> minus Nettoverschuldung;
-    //   Cashflow nach Zinsen mit EK-Kosten -> plus Cash & Wertpapiere (die Schulden sind über die Zinsen schon berücksichtigt).
-    const bridge = useFcff ? netDebt : -nz(ttm.cashAll);
+    //   Cashflow nach Zinsen mit EK-Kosten -> plus Cash & Wertpapiere (die Schulden sind über die Zinsen schon berücksichtigt);
+    //   jeweils minus Minderheiten, Vorzugsaktien und Pensionsdefizit, plus at-equity-Beteiligungen (falls deren Ausschüttungen
+    //   aus dem Cashflow herausgerechnet sind).
+    const claims = claimsOf(ttm, cc.tM, useFcff);
+    const bridge = (useFcff ? netDebt : -nz(ttm.cashAll)) + claims.total;
+    // Unternehmenswert mit denselben Ansprüchen (EV-Kennzahlen und EV-Multiples; Schulden immer enthalten)
+    const claimsEv = claimsOf(ttm, cc.tM, true);
+    const ev = mcap + netDebt + claimsEv.total;
 
-    // historische Multiples (Kurs am Geschäftsjahresende)
+    // historische Multiples (Kurs am Geschäftsjahresende); EV mit den Ansprüchen des jeweiligen Stichtags
     const hist = years.map((y) => {
       const p = y.priceFY; if (!isNum(p) || !(y.sharesDil > 0)) return { end: y.end };
-      const mc = p * y.sharesDil, e = mc + y.netDebt;
+      const mc = p * y.sharesDil, e = mc + y.netDebt + claimsOf(y, cc.tM, true).total;
       return {
         end: y.end, price: p,
-        pe: y.netIncome > 0 ? mc / y.netIncome : NaN,
+        // KGV auf Basis des Gewinns der Stammaktionäre (wie das verwässerte EPS, mit dem es angewendet wird)
+        pe: y.netIncomeCommon > 0 ? mc / y.netIncomeCommon : NaN,
         evEbit: y.ebit > 0 && e > 0 ? e / y.ebit : NaN,
         fcfYield: mc > 0 ? y.fcfAdj / mc : NaN,
         evSales: y.revenue > 0 && e > 0 ? e / y.revenue : NaN,
-        pb: y.equity > 0 ? mc / y.equity : NaN,
+        pb: y.equityCommon > 0 ? mc / y.equityCommon : NaN,
         pffo: y.ffo > 0 ? mc / y.ffo : NaN,
         divYield: y.dps > 0 ? y.dps / p : (y.dividends > 0 ? y.dividends / mc : NaN),
       };
@@ -1074,7 +1177,8 @@ const Engine = (() => {
       return type === "cyclical" ? median(last10.map((y) => y[mk])) * normRev : (isNum(f3) ? mean([ttm[k], f3]) : ttm[k]);
     };
     const fcfNorm = normCf("fcfAdj", "fcfMargin");
-    const cfK = useFcff ? "fcff" : "fcfAdj", cfMK = useFcff ? "fcffMargin" : "fcfMargin";
+    // DCF-Basis ohne Zinserträge auf Cash und ohne at-equity-Ausschüttungen, soweit die Bestände in der Überleitung addiert werden
+    const cfK = useFcff ? "fcffOp" : "fcfAdjOp", cfMK = useFcff ? "fcffOpMargin" : "fcfOpMargin";
     const cfNorm = normCf(cfK, cfMK);
     const medCfM5 = median(last5.map((y) => y[cfMK]));
     const cfLabel = useFcff ? "FCFF (vor Zinsen, nach SBC)" : "FCF nach Zinsen und SBC";
@@ -1098,7 +1202,8 @@ const Engine = (() => {
       ...cc, beta: cc.beta, ERP: cc.erp, cfLabel, gBase, scen, normRev, epsNorm, ebitNorm, fcfNorm, cfNorm, bridge,
     };
     const discTxt = isNum(disc) ? `Diskontsatz ${fmtP(r)}${useFcff ? " (WACC)" : " (EK-Kosten)"}` : `Diskontsatz ${fmtP(r)} → ${fmtP(rT)} (Jahre 6–10, Reifephase)`;
-    const bridgeTxt = useFcff ? `abzüglich Nettoverschuldung ${fmtM(netDebt)}` : `zuzüglich Cash & Wertpapiere ${fmtM(nz(ttm.cashAll))}`;
+    const claimsTxt = claims.total ? `, ${claims.total > 0 ? "abzüglich" : "zuzüglich"} weiterer Posten ${fmtM(Math.abs(claims.total))} (Überleitung)` : "";
+    const bridgeTxt = (useFcff ? `abzüglich Nettoverschuldung ${fmtM(netDebt)}` : `zuzüglich Cash & Wertpapiere ${fmtM(nz(ttm.cashAll))}`) + claimsTxt;
 
     // --- primäres DCF: raw(g, Margen-/Niveau-Faktor, Abzinsung) -> Barwert-Objekt
     let primary = null;
@@ -1145,6 +1250,57 @@ const Engine = (() => {
         assumptions.ronic = { nopatM, fcffM, reinv, ronic: reinv > 0 ? gT / reinv : Infinity };
       }
     }
+    // --- Überleitung vom operativen Barwert (Basisszenario) zum Wert je Stammaktie: jede Zeile mit Tag und Stichtag.
+    // status: "applied" = im Wert enthalten, "shown" = nur ausgewiesen (Grund in note), "inCf" = schon im Cashflow berücksichtigt.
+    if (primary && assumptions.dcfBase && !assumptions.dcfBase.noTV) {
+      const b = assumptions.dcfBase, S = ttm.src || {}, tM = cc.tM;
+      const src = (k) => (S[k] ? { tag: S[k].tag, end: S[k].end } : {});
+      const stale = (k) => (S[k] && S[k].status === "stale" ? `zuletzt ${fmtM(S[k].lastVal)} am ${S[k].end} gemeldet, am Bilanzstichtag ${ttm.balanceDate} fehlt der Wert – nicht abgezogen` : "");
+      const items = [
+        { key: "pvExplicit", label: "Barwert der Cashflows Jahre 1–10", value: b.pvExplicit, status: "applied" },
+        { key: "pvTV", label: "Barwert des Endwerts", value: b.pvTV, status: "applied" },
+        { key: "cash", label: "Cash & liquide Wertpapiere", value: nz(ttm.cashAll), status: "applied", ...src("cash"),
+          tag: ["cash", "stInv", ...(ttm.ltSecUsed > 0 ? ["ltSec"] : [])].filter((k) => S[k]).map((k) => S[k].tag).join(" + ") || undefined,
+          note: [ttm.ltSecUsed > 0 ? `inkl. langfristiger Wertpapiere ${fmtM(ttm.ltSecUsed)}` : "", ttm.secTotalTag ? "Gesamt-Tag kurz- und langfristig (ohne Doppelzählung)" : "",
+            ttm.stInvStale ? `ohne nicht mehr gemeldete Wertpapiere (zuletzt ${fmtM(ttm.stInvStale.lastVal)})` : ""].filter(Boolean).join("; ") },
+      ];
+      if (ttm.eqMethod > 0) items.push(ttm.eqMethodAdd
+        ? { key: "eqMethod", label: "At-equity-Beteiligungen (Buchwert)", value: ttm.eqMethod, status: "applied", ...src("eqMethod"), note: `Ausschüttungen ${fmtM(ttm.eqDist)} aus der Cashflow-Basis herausgerechnet` }
+        : { key: "eqMethod", label: "At-equity-Beteiligungen (Buchwert)", value: ttm.eqMethod, status: "shown", ...src("eqMethod"), note: "nicht addiert: Ausschüttungen nicht gemeldet – soweit sie fließen, stecken sie im operativen Cashflow" });
+      items.push(useFcff
+        ? { key: "debt", label: "Finanzschulden", value: -nz(ttm.debt), status: "applied", note: ttm.debtKnown ? "ohne Leasing (Mieten stecken im operativen Cashflow)" : "nicht gefunden" }
+        : { key: "debt", label: "Finanzschulden", value: -nz(ttm.debt), status: "inCf", note: ttm.debtProxy ? "Näherung; über die Zinszahlungen im Cashflow nach Zinsen berücksichtigt" : "über die Zinszahlungen im Cashflow nach Zinsen berücksichtigt" });
+      // Zeilen nur, wenn ein Anspruch besteht oder ein früher gemeldeter Wert am Stichtag fehlt (Hinweis)
+      const isStale = (k) => !!(S[k] && S[k].status === "stale");
+      const nciK = ["nciTotal", "nci", "nciRedeemable"].find((k) => S[k] && S[k].status === "ok") || ["nciTotal", "nci", "nciRedeemable"].find(isStale);
+      if (claims.nci > 0 || (nciK && isStale(nciK))) {
+        items.push({ key: "nci", label: "Minderheitsanteile (Buchwert)", value: -claims.nci, status: claims.nci > 0 ? "applied" : "shown", ...src(nciK),
+          note: claims.nci > 0 ? (isNum(ttm.nciRedeemable) && !isNum(ttm.nciTotal) && ttm.nciRedeemable > 0 ? `inkl. kündbarer Anteile ${fmtM(ttm.nciRedeemable)}; ` : "") + "Konzern-Cashflow enthält 100 % der Töchter" : stale(nciK) });
+      }
+      if (claims.pref > 0 || isStale("pref") || ttm.prefLiq > 0) {
+        items.push({ key: "pref", label: "Vorzugsaktien (Bilanzbuchwert)", value: -claims.pref, status: claims.pref > 0 ? "applied" : "shown", ...src(S.pref ? "pref" : "prefLiq"),
+          note: [stale("pref"), ttm.prefLiq > 0 ? `Liquidationspräferenz ${fmtM(ttm.prefLiq)} (nur Angabe)` : ""].filter(Boolean).join("; ") });
+      }
+      const penK = ttm.pensionBasis === "liab" ? "pensionLiab" : "pensionFunded";
+      if (ttm.pensionDeficit > 0 || ttm.pensionBasis === "funded" || isStale(penK)) {
+        items.push({ key: "pension", label: "Pensionsdefizit nach Steuern", value: -claims.pension, status: claims.pension > 0 ? "applied" : "shown", ...src(penK),
+          note: ttm.pensionDeficit > 0
+            ? `${fmtM(ttm.pensionDeficit)} vor Steuern × (1 − ${fmtP(tM, 0)}); ${ttm.pensionBasis === "funded" ? "Saldo Planvermögen − Verpflichtung" : "bilanzierte Verbindlichkeit (brutto, ohne überdeckte Pläne)"}; laufende Beiträge stecken im operativen Cashflow`
+            : ttm.pensionBasis === "funded" ? "Pläne insgesamt überdeckt – kein Abzug" : stale(penK) });
+      }
+      const equityVal = sum(items.filter((x) => x.status === "applied").map((x) => x.value));
+      // Anpassungen der Cashflow-Basis (bereits im Cashflow enthaltene Erträge)
+      const cfAdjust = [];
+      if (ttm.intIncStatus === "ok") cfAdjust.push({ key: "intInc", label: "Zinserträge nach Steuern", value: -ttm.intIncAT, status: "applied", ...src("intInc") });
+      else if (ttm.cashAll > 0 && ttm.intIncStatus !== "zero") cfAdjust.push({ key: "intInc", label: "Zinserträge", value: NaN, status: "shown", ...src("intInc"),
+        note: ttm.intIncStatus === "implausible" ? `Tag ${S.intInc ? S.intInc.tag : ""} ergibt ${fmtP(ttm.intInc / ttm.cashAll, 0)} auf den Bestand – enthält vermutlich operative Zinsen, nicht herausgerechnet` : ttm.intIncStatus === "zero" ? "keine gemeldet" : "nicht als Standard-Tag gemeldet – stecken im operativen Cashflow und werden über den Bestand evtl. doppelt gezählt" });
+      if (ttm.eqMethodAdd && ttm.eqDist > 0) cfAdjust.push({ key: "eqDist", label: "Ausschüttungen at-equity-Beteiligungen", value: -ttm.eqDist, status: "applied", ...src("eqDist") });
+      assumptions.bridgeItems = items;
+      assumptions.bridgeEquity = equityVal;
+      assumptions.bridgePerShare = ps(equityVal);
+      assumptions.cfAdjust = cfAdjust;
+    }
+    assumptions.claims = claims;
     // --- KGV-Historie
     const pe = pct3(H("pe", 0, 150).map((x) => clamp(x, 5, 60)));
     if (pe && epsNorm > 0 && type !== "unprofitable") {
@@ -1154,7 +1310,7 @@ const Engine = (() => {
     // --- EV/EBIT-Historie
     const ee = pct3(H("evEbit", 0, 150).map((x) => clamp(x, 4, 50)));
     if (ee && ebitNorm > 0 && !["financial", "reit", "unprofitable"].includes(type)) {
-      const v = (m) => ps(m * ebitNorm - netDebt);
+      const v = (m) => ps(m * ebitNorm - netDebt - claimsEv.total);
       add({ key: "evebit", name: type === "cyclical" ? "Hist. EV/EBIT × norm. EBIT (Median-Marge 10J)" : cycG ? "Hist. EV/EBIT × norm. EBIT (Median-Marge 5J)" : "Hist. EV/EBIT × EBIT (TTM)", low: v(ee[0]), mid: v(ee[1]), high: v(ee[2]),
         note: `EV/EBIT-Quartile ${ee.map((x) => x.toFixed(1)).join(" / ")}` });
     }
@@ -1167,18 +1323,20 @@ const Engine = (() => {
     // --- EV/Umsatz-Historie
     const es = pct3(H("evSales", 0, 100));
     if (es && ["growth", "cyclical_growth", "unprofitable"].includes(type) && ttm.revenue > 0) {
-      const v = (m) => ps(m * ttm.revenue - netDebt);
+      const v = (m) => ps(m * ttm.revenue - netDebt - claimsEv.total);
       add({ key: "evs", name: "Hist. EV/Umsatz", low: v(es[0]), mid: v(es[1]), high: v(es[2]), note: `EV/Umsatz-Quartile ${es.map((x) => x.toFixed(1)).join(" / ")}` });
     }
     // --- Finanzwerte (Banken, Versicherer, bilanzintensive Finanzierer): Eigenkapitalebene
     if (fin) {
+      // Buchwert und ROE der Stammaktionäre: Vorzugsaktien zum Bilanzbuchwert abgezogen, Gewinn nach Vorzugsdividenden
       const roe5 = median(last5.map((y) => y.roe));
-      const bvps = ttm.equity / shares;
+      const bvps = ttm.equityCommon / shares;
       const g = Math.min(0.03, r - 0.02);
+      const prefTxt = ttm.prefUsed > 0 ? ` (Eigenkapital ${fmtM(ttm.equity)} − Vorzugsaktien ${fmtM(ttm.prefUsed)} zum Buchwert)` : "";
       if (isNum(roe5) && bvps > 0) {
         const jpb = (roe) => clamp((roe - g) / (r - g), 0.3, 4);
         add({ key: "pbJust", name: "Gerechtfertigtes KBV (ROE − g)/(r − g)", low: jpb(roe5 * 0.85) * bvps, mid: jpb(roe5) * bvps, high: jpb(roe5 * 1.15) * bvps,
-          note: `ROE (Median 5J) ${fmtP(roe5)}, Eigenkapitalkosten ${fmtP(r)}, g ${fmtP(g)}, Buchwert/Aktie ${bvps.toFixed(2)}` });
+          note: `ROE der Stammaktionäre (Median 5J) ${fmtP(roe5)}, Eigenkapitalkosten ${fmtP(r)}, g ${fmtP(g)}, Buchwert/Stammaktie ${bvps.toFixed(2)}${prefTxt}` });
       }
       const pb = pct3(H("pb", 0, 20));
       if (pb && bvps > 0) add({ key: "pbHist", name: "Hist. KBV × Buchwert", low: pb[0] * bvps, mid: pb[1] * bvps, high: pb[2] * bvps, note: `KBV-Quartile ${pb.map((x) => x.toFixed(2)).join(" / ")}` });
@@ -1309,8 +1467,8 @@ const Engine = (() => {
 
     // --- Alternativszenario: nicht mehr gemeldete Wertpapiere (kein Ober-/Untergrenze, nur "falls Bestand unverändert")
     if (ttm.stInvStale && shares > 0) assumptions.secAlt = { lastVal: ttm.stInvStale.lastVal, since: ttm.stInvStale.since, perShare: ttm.stInvStale.lastVal / shares };
-    // Beteiligungen: nicht im Wert enthalten (nur Hinweis, wenn wesentlich)
-    const inv = investmentsOf(ttm);
+    // Beteiligungen: nicht im Wert enthalten (nur Hinweis, wenn wesentlich); addierte at-equity-Beteiligungen ausgenommen
+    const inv = Math.max(0, investmentsOf(ttm) - claims.eqAdd);
     if (inv > 0 && mcap > 0 && inv / mcap > 0.05) assumptions.invNote = { inv, share: inv / mcap };
 
     // --- Urteil: primär nach innerem Wert; widersprechen sich innerer Wert und Multiples, wird das ausgewiesen
@@ -1428,12 +1586,12 @@ const Engine = (() => {
     const dy = div(ttm.dividends, mcap);
     M("valuation", { label: "Dividendenrendite", value: dy, fmt: "%", light: "n", tip: "Gezahlte Dividenden (TTM) / Marktkapitalisierung. Rein informativ." });
     if (fin || reit) {
-      const pb = div(mcap, ttm.equity);
-      const tbv = ttm.equity - nz(ttm.goodwill) - nz(ttm.intangibles);
+      const pb = div(mcap, ttm.equityCommon);
+      const tbv = ttm.equityCommon - nz(ttm.goodwill) - nz(ttm.intangibles);
       M("valuation", { label: "Kurs/Buchwert (KBV)", value: pb, fmt: "x", light: light(pb, (v) => v < 1.2, (v) => v > 2.5), pct: pctRank(H("pb"), pb),
-        tip: "Börsenwert / Eigenkapital. Für Banken und Versicherer die zentrale Bewertungsgröße (Fama & French 1992), immer im Verhältnis zur Eigenkapitalrendite zu sehen." });
+        tip: "Börsenwert / Eigenkapital der Stammaktionäre (ohne Vorzugsaktien zum Bilanzbuchwert). Für Banken und Versicherer die zentrale Bewertungsgröße (Fama & French 1992), immer im Verhältnis zur Eigenkapitalrendite zu sehen." });
       if (fin) M("valuation", { label: "Kurs/materieller Buchwert", value: tbv > 0 ? mcap / tbv : NaN, fmt: "x", light: light(tbv > 0 ? mcap / tbv : NaN, (v) => v < 1.5, (v) => v > 3),
-        tip: "Börsenwert / (Eigenkapital − Goodwill − immaterielle Werte). Konservativer als das KBV, weil nur harte Substanz zählt." });
+        tip: "Börsenwert / (Eigenkapital der Stammaktionäre − Goodwill − immaterielle Werte). Konservativer als das KBV, weil nur harte Substanz zählt." });
     }
     if (reit) {
       const pffo = ttm.ffo > 0 ? mcap / ttm.ffo : NaN;
@@ -1450,7 +1608,7 @@ const Engine = (() => {
     if (fin) {
       const roe = median(years.slice(-5).map((y) => y.roe));
       M("quality", { label: "Eigenkapitalrendite (ROE, Median 5J)", value: roe, fmt: "%", light: light(roe, (v) => v > 0.12, (v) => v < 0.08),
-        tip: "Gewinn / durchschnittliches Eigenkapital. Profitabilität ist ein belegter Renditefaktor (Fama & French 2015). Banken: > 12 % gut, < 8 % unter den Kapitalkosten." });
+        tip: "Gewinn nach Vorzugsdividenden / durchschnittliches Eigenkapital der Stammaktionäre. Profitabilität ist ein belegter Renditefaktor (Fama & French 2015). Banken: > 12 % gut, < 8 % unter den Kapitalkosten." });
       const roa = last && last.roa;
       M("quality", { label: "Gesamtkapitalrendite (ROA)", value: roa, fmt: "%", light: light(roa, (v) => v > 0.012, (v) => v < 0.006), tip: "Gewinn / Bilanzsumme. Bei Banken gelten ca. 1 % und mehr als solide." });
       const lev = div(ttm.equity, ttm.assets);
@@ -1757,6 +1915,17 @@ const Engine = (() => {
     else if (industry.src === "sic") issues.push(`Branche über den SIC-Code zugeordnet (${industry.how}), nicht über die Firmenliste`);
     if (A.erpSrc === "default" && damo && damo.betas) issues.push("implizite ERP nicht verfügbar – Standardwert 5 %");
     for (const w of A.warn) if (w.sev >= 2) issues.push(w.text.replace(/\.$/, ""));
+    // Überleitung: am Bilanzstichtag fehlende Ansprüche (zuletzt ≠ 0 gemeldet) und vermutlich doppelt gezählte Zinserträge
+    const CLAIM_LABEL = { nci: "Minderheitsanteile", nciTotal: "Minderheitsanteile", nciRedeemable: "kündbare Minderheitsanteile", pref: "Vorzugsaktien", pensionFunded: "Pensionssaldo", pensionLiab: "Pensionsverbindlichkeiten" };
+    for (const [k, b] of Object.entries(ttm.src || {})) {
+      if (!CLAIM_LABEL[k] || b.status !== "stale" || !(Math.abs(b.lastVal) > 0.01 * val.mcap)) continue;
+      if (k === "nci" && ttm.src.nciTotal && ttm.src.nciTotal.status === "ok") continue;
+      if (k.startsWith("pension") && (ttm.pensionBasis || (k === "pensionFunded" && b.lastVal >= 0))) continue;
+      issues.push(`${CLAIM_LABEL[k]} zuletzt am ${b.end} gemeldet (${fmtM(b.lastVal)}), am Bilanzstichtag fehlt der Wert – in der Überleitung nicht abgezogen`);
+    }
+    if (val.assumptions.bridgeItems && ttm.intIncStatus === "unknown" && fcfRelevant && ttm.cashAll > 0.05 * val.mcap)
+      issues.push(`Zinserträge auf Cash & Wertpapiere (${fmtM(ttm.cashAll)}) nicht als Standard-Tag gemeldet – sie stecken im operativen Cashflow und der Bestand wird zusätzlich addiert (Wert evtl. leicht zu hoch)`);
+    if (cls.type === "financial" && ttm.prefUsed > 0 && !isNum(ttm.prefDivUsed)) issues.push("Vorzugsdividenden nicht gefunden – ROE der Stammaktionäre evtl. leicht zu hoch");
     if (ttm.niAdj) issues.push(`Wertänderungen von Aktienbeteiligungen (${fmtM(ttm.eqGain)} vor Steuern, TTM) aus dem Gewinn herausgerechnet`);
     if (!isNum(ttm.revenue)) issues.push("Umsatz nicht gefunden");
     if (val.methods.length < 2) issues.push("nur wenige Bewertungsmethoden anwendbar");
@@ -1783,7 +1952,7 @@ const Engine = (() => {
 
   return {
     analyze, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, solve, parseYahoo, parseStooq, parseFred,
-    pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL,
+    pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf,
     marketStats, ttmOf, flowSeries, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
 })();
@@ -2053,7 +2222,7 @@ const Engine = (() => {
       if (k === "pe") return tt2.netIncome > 0 ? v.mcap / tt2.netIncome : NaN;
       if (k === "evEbit") return tt2.ebit > 0 ? v.ev / tt2.ebit : NaN;
       if (k === "evSales") return tt2.revenue > 0 ? v.ev / tt2.revenue : NaN;
-      if (k === "pb") return tt2.equity > 0 ? v.mcap / tt2.equity : NaN;
+      if (k === "pb") return tt2.equityCommon > 0 ? v.mcap / tt2.equityCommon : NaN;
       if (k === "pffo") return tt2.ffo > 0 ? v.mcap / tt2.ffo : NaN;
     })();
     if (isNum(cur)) pts.push({ label: "heute", v: cur, now: true });
@@ -2224,6 +2393,17 @@ const Engine = (() => {
       A.ddmInvalid && esc(A.ddmInvalid),
       res.cls.finSub && res.cls.finSub.caveat && !res.cls.finSub.balance && esc(res.cls.finSub.caveat),
     ].filter(Boolean);
+    // Überleitung operativer Barwert -> Wert je Stammaktie (Basisszenario des DCF)
+    const BST = { applied: "", shown: "nicht im Wert", inCf: "im Cashflow" };
+    const srcTxt = (x) => x.tag ? `<span class="muted">${esc(x.tag)}${x.end ? ", " + esc(x.end) : ""}</span>` : "";
+    const bRow = (x) => `<tr${x.status === "applied" ? "" : ' class="muted"'}><td style="text-align:left">${esc(x.label)}${BST[x.status] ? ` <span class="small">(${BST[x.status]})</span>` : ""}</td>
+      <td>${isNum(x.value) ? (x.value < 0 ? "−" : x.status === "applied" && x.key !== "pvExplicit" ? "+" : "") + fmtM(Math.abs(x.value)) : "–"}</td><td style="text-align:left" class="small">${srcTxt(x)}${x.note ? (x.tag ? "<br>" : "") + esc(x.note) : ""}</td></tr>`;
+    const bridgeTable = A.bridgeItems ? `<h3 style="margin-top:14px">Überleitung zum Wert je Stammaktie (DCF, Basisszenario)</h3>
+      <div class="tscroll"><table><tbody>${A.bridgeItems.map(bRow).join("")}
+        <tr class="sub"><td style="text-align:left"><b>= Eigenkapitalwert der Stammaktionäre</b></td><td><b>${fmtM(A.bridgeEquity)}</b></td><td></td></tr>
+        <tr class="sub"><td style="text-align:left"><b>÷ ${nf(0).format(res.shares / 1e6)} Mio. Aktien = Wert je Aktie</b></td><td><b>${fmtUsd(A.bridgePerShare)}</b></td><td></td></tr>
+      </tbody></table></div>
+      ${A.cfAdjust && A.cfAdjust.length ? `<p class="small muted">Cashflow-Basis bereinigt um bereits im operativen Cashflow enthaltene Erträge der addierten Bestände (TTM): ${A.cfAdjust.map((x) => `${esc(x.label)} ${isNum(x.value) ? fmtM(x.value) : "–"}${x.tag ? ` (${esc(x.tag)})` : ""}${x.note ? ": " + esc(x.note) : ""}`).join("; ")}.</p>` : ""}` : "";
     const ccTable = `<h3 style="margin-top:14px">Kapitalkosten &amp; Annahmen</h3><div class="tscroll"><table><tbody>${ccRows.map(([k, x]) => `<tr><td style="text-align:left;white-space:nowrap">${k}</td><td style="text-align:left">${x}</td></tr>`).join("")}</tbody></table></div>
       ${ccNotes.length ? `<ul class="cclist">${ccNotes.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}`;
 
@@ -2233,7 +2413,11 @@ const Engine = (() => {
     const lbl = (y) => y.end.slice(0, 4);
     const histTable = `<div class="tscroll"><table><thead><tr><th>GJ-Ende</th>${yrs.map((y) => `<th>${y.end}</th>`).join("")}<th>TTM</th></tr></thead><tbody>
       ${[["Umsatz", "revenue", fmtM], ["EBIT", "ebit", fmtM], ["Nettogewinn", "netIncome", fmtM], ["EPS (verw.)", "eps", (x) => isNum(x) ? nf(2).format(x) : "–"], ["Oper. Cashflow", "ocf", fmtM], ["Capex", "capex", (x, y) => y.capexStatus === "unknown" ? "unbekannt" : fmtM(x) + (y.capexStatus === "estimated" ? " (geschätzt)" : "")], ["SBC", "sbc", fmtM], ["FCF nach SBC", "fcfAdj", fmtM], ["Eigenkapital", "equity", fmtM], ["Nettoverschuldung", "netDebt", fmtM], ["Aktien (verw.)", "sharesDil", (x) => isNum(x) ? nf(0).format(x / 1e6) + " Mio." : "–"], ["ROIC", "roic", fmtP], ["Oper. Marge", "opMargin", fmtP]]
-        .map(([n, k, fm]) => `<tr><td>${n}</td>${yrs.map((y) => `<td>${fm(y[k], y)}</td>`).join("")}<td>${fm(res.ttm[k], res.ttm)}</td></tr>`).join("")}
+        .map(([n, k, fm]) => {
+          // nur der Capex-Formatierer braucht die ganze Periode (Status); fmtP darf kein zweites Argument bekommen (Nachkommastellen)
+          const cellOf = (y) => (k === "capex" ? fm(y[k], y) : fm(y[k]));
+          return `<tr><td>${n}</td>${yrs.map((y) => `<td>${cellOf(y)}</td>`).join("")}<td>${cellOf(res.ttm)}</td></tr>`;
+        }).join("")}
       </tbody></table></div>`;
 
     const a = v.assumptions;
@@ -2310,6 +2494,7 @@ const Engine = (() => {
         ${v.methods.length ? `<div class="tscroll"><table><thead><tr><th>Methode</th><th>Gewicht</th><th>Niedrig</th><th>Mitte</th><th>Hoch</th></tr></thead><tbody>${methodsRows}
           ${f ? `<tr><td>Gewichteter Mix (nur Info)</td><td>100 %</td><td>${fmtUsd(f.low)}</td><td>${fmtUsd(f.mid)}</td><td>${fmtUsd(f.high)}</td></tr>` : ""}</tbody></table></div>` : '<p class="muted">Keine Methode anwendbar.</p>'}
         <p class="small muted">Niedrig/Hoch = pessimistisches/optimistisches Szenario bzw. 25./75. Perzentil der eigenen Bewertungshistorie. Das Urteil stützt sich auf den inneren Wert; die historischen Multiples zeigen, wie der Markt das Unternehmen früher bewertet hat, und setzen voraus, dass diese Bewertungsprämie weiter gerechtfertigt ist.${v.relLimit ? ` <b>Eingeschränkt vergleichbar:</b> ${esc(v.relLimit.reasons.join("; "))}.` : ""}</p>
+        ${bridgeTable}
         ${ccTable}
         ${sensTable}
       </div>
