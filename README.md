@@ -267,6 +267,8 @@ Werkzeuge:
 
 ```bash
 node tools/make-fixture.mjs NVDA KO XOM=34088   # Fixtures neu erzeugen (SEC_UA setzen)
+node tools/make-fixture.mjs --add-tags          # fehlende Tags ergänzen, nur Einträge bis zum Abrufdatum der Fixture (SEC_UA setzen)
+node tools/make-fixture.mjs --add-tags --from <ordner>   # dasselbe offline aus vorher geladenen Company Facts (<ordner>/<TICKER>.json)
 node tools/report.mjs                           # Bewertungsübersicht aller Fixtures
 node tools/report.mjs --html alt.html           # dieselbe Übersicht mit einem älteren Stand der Engine
 ```

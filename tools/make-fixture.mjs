@@ -11,8 +11,10 @@
 // seit der Holding-Umgründung 2026 zeigt die SEC-Tickerliste auf eine neue CIK mit kurzer Historie).
 //
 //   node tools/make-fixture.mjs --add-tags [TICKER ...]
+//   node tools/make-fixture.mjs --add-tags --from <ordner> [TICKER ...]
 //
 // ergänzt bestehende Fixtures nur um Tags, die ihnen noch fehlen (z. B. nach einer Erweiterung der Engine).
+// Mit --from liest es vorher geladene, vollständige Company Facts aus <ordner>/<TICKER>.json (offline, kein SEC_UA nötig).
 // Übernommen werden nur Einträge, die bis zum Abrufdatum der Fixture (Feld "fetched") eingereicht waren.
 // Kurse, Einreichungen und vorhandene Fakten bleiben unverändert, damit Vorher/Nachher-Vergleiche
 // allein die Methodik messen. Ohne Ticker werden alle Fixtures ergänzt.
@@ -107,7 +109,8 @@ async function cikFor(t) {
 
 const argv = process.argv.slice(2);
 if (argv[0] === "--add-tags") {
-  const want = argv.slice(1).map((t) => t.toUpperCase());
+  const fi = argv.indexOf("--from"), fromDir = fi > 0 ? argv[fi + 1] : null;
+  const want = argv.slice(1).filter((a, i) => !(fi > 0 && (i + 1 === fi || i + 1 === fi + 1))).map((t) => t.toUpperCase());
   const files = fs.readdirSync(outDir).filter((f) => f.endsWith(".json") && f !== "SPY.json")
     .filter((f) => !want.length || want.includes(f.replace(/\.json$/, "")));
   for (const file of files) {
@@ -116,7 +119,13 @@ if (argv[0] === "--add-tags") {
     const cutoff = fx.fetched;
     if (!cutoff || !fx.facts || !fx.facts.cik) { console.error(`${file}: kein Abrufdatum oder keine CIK – übersprungen`); process.exitCode = 1; continue; }
     const cik = String(fx.facts.cik).padStart(10, "0");
-    const full = await get(`https://data.sec.gov/api/xbrl/companyfacts/CIK${cik}.json`);
+    let full;
+    if (fromDir) {
+      const src = path.resolve(fromDir, file);
+      if (!fs.existsSync(src)) { console.error(`${file}: ${src} fehlt – übersprungen`); process.exitCode = 1; continue; }
+      full = JSON.parse(fs.readFileSync(src, "utf8"));
+      if (String(full.cik).padStart(10, "0") !== cik) { console.error(`${file}: CIK ${full.cik} passt nicht zu ${cik} – übersprungen`); process.exitCode = 1; continue; }
+    } else full = await get(`https://data.sec.gov/api/xbrl/companyfacts/CIK${cik}.json`);
     const have = fx.facts.facts["us-gaap"] || (fx.facts.facts["us-gaap"] = {});
     const added = [];
     for (const [tag, v] of Object.entries((full.facts && full.facts["us-gaap"]) || {})) {
@@ -131,7 +140,7 @@ if (argv[0] === "--add-tags") {
     }
     fs.writeFileSync(p, JSON.stringify(fx));
     console.log(`${file}: ${added.length ? added.join(", ") : "keine neuen Tags"} (Stand bis ${cutoff})`);
-    await new Promise((res) => setTimeout(res, 250)); // SEC schonen
+    if (!fromDir) await new Promise((res) => setTimeout(res, 250)); // SEC schonen
   }
   process.exit();
 }
