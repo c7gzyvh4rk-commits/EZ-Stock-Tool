@@ -704,7 +704,8 @@ test("Überleitung: Summe der angewendeten Zeilen ergibt den DCF-Wert je Aktie; 
     const m = r.val.methods.find((x) => x.key === "dcf" || x.key === "dcfRev");
     assert.ok(A.bridgeItems, t);
     const s = A.bridgeItems.filter((x) => x.status === "applied").reduce((a, x) => a + x.value, 0);
-    assert.ok(near(s / r.shares, m.mid, 1e-6 * m.mid), `${t}: ${s / r.shares} vs ${m.mid}`);
+    // Optionen/RSUs (Detailmodus, z. B. MCD) stehen als eigene Zeile nach dem Eigenkapitalwert
+    assert.ok(near((s - (A.shareClaim || 0)) / r.shares, m.mid, 1e-6 * m.mid), `${t}: ${(s - (A.shareClaim || 0)) / r.shares} vs ${m.mid}`);
     for (const x of A.bridgeItems.filter((x) => !x.key.startsWith("pv") && x.key !== "debt")) assert.ok(x.tag && x.end, `${t}: ${x.key} mit Tag und Stichtag`);
     // EV = Börsenwert + Nettoverschuldung + dieselben Ansprüche
     const cE = Engine.claimsOf(r.ttm, A.tM, true);
@@ -962,9 +963,11 @@ test("Widersprüchlich nur ohne Strukturbruch (AAPL bei Kurs 150: DCF teuer, Mul
 
 test("MCD: in Mio. gemeldete Aktienanzahl (708.3 ‚shares‘) wird erkannt und skaliert", () => {
   const r = run("MCD"), a = r.val.assumptions;
-  // Deckblattzahl; die Aktienbasis enthält zusätzlich 1,7 Mio. Zusatzaktien nach TSM (Audit F4)
+  // Deckblattzahl; Optionen und RSUs gehen als Anspruch ein (Detailmodus, Audit F4), nicht als TSM-Zusatzaktien (1,7 Mio.)
   assert.ok(near(r.sharesBasic, 705.8e6, 1e6), `Aktien ${r.sharesBasic}`);
-  assert.ok(near(r.shares, 707.5e6, 1e6), `Aktienbasis ${r.shares}`);
+  assert.equal(r.shareBasis.kind, "detailed");
+  assert.ok(near(r.shares, 705.8e6, 1e6), `Aktienbasis ${r.shares}`);
+  assert.ok(r.ttm.shareClaim > 0.5e9 && r.ttm.shareClaim < 0.8e9, `Anspruch ${r.ttm.shareClaim}`);
   assert.ok(near(r.ttm.sharesDil, 708.3e6, 1e5));
   assert.ok(near(r.ttm.eps, 12.7, 0.1), `EPS ${r.ttm.eps}`);
   for (const y of r.years) assert.ok(y.sharesDil > 6e8 && y.sharesDil < 1.1e9, `${y.end}: ${y.sharesDil}`);

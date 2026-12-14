@@ -81,29 +81,63 @@ test("Rundreise mit einzeln erfassten Optionen/RSUs (synthetisch): Reverse-DCF t
 });
 
 // ======================================================================= F1: TDG – Zinsaufwand
-test("F1 (umgekehrt): TDG – Zinsaufwand nach Stufe 3 geschätzt, gekennzeichnet, im FCFF und mit Konfidenzabzug", () => {
+test("F1 (umgekehrt): TDG – Zinsaufwand gemeldet als Nettozinsaufwand (Stufe 2), gekennzeichnet, im FCFF", () => {
+  // TDG meldet die GuV-Zeile „Interest expense – net“ im 10-K als InterestIncomeExpenseNet (−2.008 Mio. $, GJ bis 30.09.2026),
+  // in den 10-Q zusätzlich als InterestExpenseNonoperating (475 + 484 + 514 Mio. $) – dieselbe Zeile
   const r = R.TDG, T = r.ttm, s = r.interestSource;
-  assert.equal(s.stage, 3);
-  assert.equal(s.kind, "estimate");
-  assert.equal(s.how, "opPretax");
-  assert.ok(near(T.interest, 2.047e9, 1e6), `Zinsen ${T.interest}`);
-  assert.match(s.text, /^geschätzt: operatives Ergebnis − Vorsteuergewinn/);
-  // Plausibilität gegen die gemeldeten Quartalszinsen (475 + 484 + 514 = 1.473 Mio. $ in 3 Quartalen)
+  assert.equal(s.stage, 2);
+  assert.equal(s.kind, "net");
+  assert.equal(s.tag, "InterestIncomeExpenseNet");
+  assert.ok(near(T.interest, 2.008e9, 1e6), `Zinsen ${T.interest}`);
+  assert.match(s.text, /^gemeldet als Nettozinsaufwand/);
+  // Plausibilität gegen die gemeldeten Quartalszinsen (1.473 Mio. $ in 3 Quartalen; Q4 = 2.008 − 1.473 = 535)
   assert.ok(s.q && s.q.n === 3 && near(s.q.sum, 1.473e9, 1e6));
   assert.ok(T.interest >= 0.9 * s.q.sum && T.interest <= 1.25 * s.q.sum * 4 / 3);
   // FCFF addiert die Zinsen nach Steuern zurück (vorher: FCFF = FCF nach SBC)
   assert.ok(near(T.fcff, T.fcfAdj + T.interest * (1 - T.taxRate), 1));
   assert.ok(T.fcff > T.fcfAdj);
-  // nie als gemeldet ausgewiesen, Hinweis und Abzug
-  assert.ok(!Number.isFinite(T.interestReported));
-  assert.ok(r.dataIssues.some((x) => /Zinsaufwand im TTM geschätzt/.test(x)));
-  assert.ok(r.confParts.some(([k, p]) => k === "Zinsaufwand geschätzt" && p === 0.5));
-  assert.notEqual(r.confidence, "hoch", "Konfidenz nicht mehr „hoch“ trotz fehlender Zinsen (Audit M7)");
+  // Zinserträge sind im Nettowert verrechnet: keine zweite Bereinigung, kein Hinweis auf Doppelzählung
+  assert.equal(T.intIncStatus, "inNet");
+  assert.equal(T.intIncAT, 0);
+  assert.equal(r.val.assumptions.cfAdjust.find((x) => x.key === "intInc").status, "inCf");
+  // gekennzeichnet (Untergrenze des Brutto-Zinsaufwands), aber gemeldet: kein Abzug für eine Schätzung
+  assert.ok(r.dataIssues.some((x) => /^Zinsaufwand im TTM gemeldet als Nettozinsaufwand .*Untergrenze/.test(x)));
+  assert.ok(!r.confParts.some(([k]) => /Zins/.test(k)));
   // Wirkung (Audit-Orientierung: „Teuer“ -> „Fair bewertet“, Basiswert > +45 %)
   assert.equal(r.val.verdict.label, "Fair bewertet");
   assert.ok(r.val.intrinsic.mid > 1000 && r.val.intrinsic.mid < 1200, String(r.val.intrinsic.mid));
-  // Stufe je Geschäftsjahr ausgewiesen
-  assert.ok(r.years.every((y) => y.interestSrc && y.interestSrc.stage === 3));
+  // Stufe je Geschäftsjahr ausgewiesen: alle Jahre netto gemeldet
+  assert.ok(r.years.every((y) => y.interestSrc && y.interestSrc.stage === 2 && y.interestSrc.kind === "net"));
+  // ohne Zinsergebnis: Schätzung nach Stufe 3 (operatives Ergebnis − Vorsteuergewinn), gekennzeichnet, mit Abzug
+  const est = tdgWith(() => {}), e = est.interestSource;
+  assert.equal(e.stage, 3);
+  assert.equal(e.how, "opPretax");
+  assert.ok(near(est.ttm.interest, 2.047e9, 1e6));
+  assert.match(e.text, /^geschätzt: operatives Ergebnis − Vorsteuergewinn/);
+  assert.ok(!Number.isFinite(est.ttm.interestReported));
+  assert.ok(est.dataIssues.some((x) => /Zinsaufwand im TTM geschätzt/.test(x)));
+  assert.ok(est.confParts.some(([k, p]) => k === "Zinsaufwand geschätzt" && p === 0.5));
+  assert.notEqual(est.confidence, "hoch", "Konfidenz nicht „hoch“, wenn die Zinsen nur geschätzt sind (Audit M7)");
+});
+
+test("Zinsen Stufe 2 netto: nur Nettoaufwand, nur ohne Brutto-Zinsaufwand und ohne gesondert gemeldete Zinserträge, nur plausibel", () => {
+  const NET = "InterestIncomeExpenseNet";
+  // Brutto-Zinsaufwand der Periode gemeldet -> Vorrang (Stufe 1)
+  const gross = analyze("TDG", (() => { const f = fx("TDG"); G(f.facts).InterestExpenseDebt = { units: { USD: [{ start: TTM_S, end: TTM_E, val: 1.9e9, filed: "2026-11-15", form: "10-K" }] } }; return f.facts; })());
+  assert.equal(gross.interestSource.stage, 1);
+  // Zinserträge gesondert gemeldet: Verrechnung unklar -> kein Nettowert (Schätzung)
+  const inc = analyze("TDG", (() => { const f = fx("TDG"); G(f.facts).InvestmentIncomeInterest = { units: { USD: [{ start: TTM_S, end: TTM_E, val: 0.1e9, filed: "2026-11-15", form: "10-K" }] } }; return f.facts; })());
+  assert.notEqual(inc.interestSource.kind, "net");
+  assert.equal(inc.interestSource.stage, 3);
+  // positives Zinsergebnis (Zinsüberschuss, z. B. Banken) ist kein Zinsaufwand
+  const pos = analyze("TDG", (() => { const f = fx("TDG"); for (const e of G(f.facts)[NET].units.USD) e.val = Math.abs(e.val); return f.facts; })());
+  assert.notEqual(pos.interestSource.kind, "net");
+  assert.ok(R.JPM.years.concat([R.JPM.ttm]).every((y) => !y.interestSrc || y.interestSrc.kind !== "net"), "JPM: Zinsüberschuss nicht als Zinsaufwand");
+  // unplausibel (Satz über 15 % der Ø-Finanzschulden) -> nicht verwendet
+  const hi = analyze("TDG", (() => { const f = fx("TDG"); for (const e of G(f.facts)[NET].units.USD) e.val *= 4; return f.facts; })());
+  assert.notEqual(hi.interestSource.kind, "net");
+  // gleiche Kennzeichnung in Hinweis und Bericht
+  assert.equal(E.interestSourceText(R.TDG.interestSource), R.TDG.interestSource.text);
 });
 
 test("F1 (umgekehrt): Doku erklärt TDG nicht mehr mit „Reinvestition 52 %“; die Reinvestition ist mit Zinsen gering", () => {
@@ -131,7 +165,8 @@ test("F1b (umgekehrt): AAPL – Zinsaufwand als gekennzeichnete Schätzung (zule
 });
 
 // ======================================================================= F1/F1b: Quellenreihenfolge, synthetisch
-function tdgWith(mod) { const f = fx("TDG"); mod(G(f.facts)); return analyze("TDG", f.facts); }
+// Die Stufen 2–4 werden an TDG ohne das gemeldete Zinsergebnis geprüft (sonst gilt Stufe 2 netto)
+function tdgWith(mod) { const f = fx("TDG"); delete G(f.facts).InterestIncomeExpenseNet; mod(G(f.facts)); return analyze("TDG", f.facts); }
 const TTM_S = "2025-10-01", TTM_E = "2026-09-30";
 
 test("Zinsen Stufe 1: gemeldeter Jahreswert aus einem anderen Tag hat Vorrang vor jeder Schätzung", () => {
@@ -224,6 +259,16 @@ test("T2: Vorsteuer weicht > 10 % vom Prüfwert ab -> Prüfwert und Hinweis; ≤
   assert.ok(R.INTU.dataIssues.some((x) => /stammt aus einer anderen Periode/.test(x)));
 });
 
+test("T2 an echten Daten: INTU 2016 – Prüfwert stimmt mit dem Ergebnis aufgegebener Geschäftsbereiche (173 Mio. $)", () => {
+  // Vorher fehlte IncomeLossFromDiscontinuedOperationsNetOfTax in der Fixture: Prüfwert 12,6 % über dem gemeldeten Wert
+  const y = R.INTU.years.find((x) => x.end === "2016-07-31");
+  assert.equal(y.discOps, 173e6);
+  assert.equal(y.pretaxSrc.status, "reported");
+  assert.ok(y.pretaxSrc.dev < 0.001, String(y.pretaxSrc.dev));
+  // in keinem Jahr einer Fixture weicht der gemeldete Vorsteuergewinn noch über 10 % vom Prüfwert ab
+  for (const t of TICKERS) for (const x of R[t].years) assert.notEqual(x.pretaxSrc && x.pretaxSrc.status, "check", `${t} ${x.end}`);
+});
+
 test("T2: Prüfwert synthetisch – Minderheiten, aufgegebene Geschäftsbereiche, at-equity beim Tag ohne at-equity-Ergebnis", () => {
   const ck = (r) => E.checkPretax(r, null);
   // Gewinn inkl. Minderheiten (ProfitLoss) + Steuern
@@ -275,6 +320,10 @@ test("F3: at-equity – wird der Buchwert addiert, fehlt das at-equity-Ergebnis 
 const SBA = "ShareBasedCompensationArrangementByShareBasedPaymentAward";
 function withSba(f, { nOut = 10e6, kOut = 40, nEx = 6e6, kEx = 30, nRsu = 5e6, uc = 150e6 } = {}) {
   const g = G(f.facts), e = (val, unit) => ({ units: { [unit]: [{ end: "2025-12-31", val, filed: "2026-02-20", form: "10-K" }] } });
+  // null: Angabe fehlt – auch echte Werte der Fixture und Ersatz-Tags entfernen
+  if (nOut === null) for (const t of Object.keys(g)) if (t.startsWith(SBA + "Options")) delete g[t];
+  if (nRsu === null) { delete g[SBA + "EquityInstrumentsOtherThanOptionsNonvestedNumber"]; delete g[SBA + "NonOptionEquityInstrumentsOutstandingNumber"]; }
+  if (uc === null) delete g.EmployeeServiceShareBasedCompensationNonvestedAwardsTotalCompensationCostNotYetRecognized;
   if (nOut !== null) {
     g[SBA + "OptionsOutstandingNumber"] = e(nOut, "shares");
     g[SBA + "OptionsOutstandingWeightedAverageExercisePrice"] = e(kOut, "USD/shares");
@@ -379,6 +428,76 @@ test("F4: fehlende Bausteine gekennzeichnet, mit Konfidenzwirkung, keine stillsc
   // PLTR: Näherung wesentlich (7 %) -> Abzug und Hinweis
   assert.ok(R.PLTR.confParts.some(([k, p]) => k === "Aktienbasis (Verwässerung)" && p === 0.25));
   assert.ok(R.PLTR.dataIssues.some((x) => /Aktienbasis nur Näherung/.test(x)));
+});
+
+test("F4 an echten Daten: Detailmodus nur mit vollständigen Anhangangaben zu einem Stichtag (MCD), sonst gekennzeichnete Näherung", () => {
+  // Stand der Fixtures (Einreichungen bis 06.12.2026): nur MCD meldet Optionen, ausübbare Optionen, RSUs und UC vollständig
+  assert.deepEqual(TICKERS.filter((t) => R[t].shareBasis.kind === "detailed"), ["MCD"]);
+  const m = R.MCD.shareBasis, S = R.MCD.price;
+  assert.equal(m.sba.asOf, "2025-12-31");
+  // 10-K 2025: 8,8 Mio. Optionen (Ø 228,19 $), davon 6,3 Mio. ausübbar (Ø 203,92 $), 1,2 Mio. nicht erdiente RSUs, UC 198 Mio. $
+  assert.deepEqual([m.sba.nOut, m.sba.kOut, m.sba.nEx, m.sba.kEx, m.sba.nRsu, m.sba.uc], [8.8e6, 228.19, 6.3e6, 203.92, 1.2e6, 198e6]);
+  // von Hand: nicht ausübbare Optionen 2,5 Mio. zu (8,8 × 228,19 − 6,3 × 203,92) / 2,5 = 289,35 $ > Kurs -> innerer Wert 0;
+  // UC kürzt nur den Anspruch nicht erdienter Instrumente (RSUs 1,2 Mio. × Kurs), höchstens bis 0
+  const kNv = (8.8e6 * 228.19 - 6.3e6 * 203.92) / 2.5e6;
+  assert.ok(near(m.parts.kNv, kNv, 1e-6) && kNv > S);
+  const hand = 6.3e6 * (S - 203.92) + 0 + 1.2e6 * S - Math.min(198e6, 1.2e6 * S);
+  assert.ok(near(m.claim, hand, 1), `${m.claim} vs ${hand}`);
+  // keine Doppelzählung: gemeldete TSM-Zusatzaktien (1,7 Mio.) nicht in der Aktienzahl, Instrumente nur als Anspruch
+  assert.ok(near(m.tsm.incr, 1.7e6, 1));
+  assert.equal(m.incr, 0);
+  assert.equal(m.shares, m.basic + m.vested + m.other);
+  assert.ok(near(R.MCD.val.mcap, S * m.shares + m.claim, 1));
+  assert.ok(R.MCD.ttm.sbc > 0, "SBC-Abzug im Cashflow trägt künftige Zuteilungen und den UC");
+  // Näherung bei allen anderen bewertbaren Firmen, fehlende Bausteine benannt (Datenlücken der Company Facts)
+  const miss = (t) => R[t].shareBasis.missing.join("; ");
+  assert.match(miss("NVDA"), /^Optionen \(Anzahl/);
+  assert.equal(miss("KO"), "nicht erdiente RSUs/PSUs (Anzahl)");
+  assert.equal(miss("INTU"), "noch nicht gebuchter Vergütungsaufwand (UC)");
+  assert.equal(miss("PLTR"), "nicht erdiente RSUs/PSUs (Anzahl)");
+  for (const t of ["TDG", "AAPL", "INTC", "JPM", "O"]) assert.match(miss(t), /Optionen/, t);
+});
+
+test("F4: Ersatz-Tags und gemeinsamer Stichtag der Anhangangaben (NVDA, PLTR)", () => {
+  // NVDA meldet RSUs/PSUs nur als ausstehende Nicht-Options-Instrumente (189 Mio., 10-K zum 25.01.2026); UC auch im 10-Q.
+  // Gemeinsamer Stichtag: 25.01.2026 (UC 14,8 Mrd. $), nicht der jüngere UC-Wert (19,4 Mrd. $) zu einem anderen Stichtag
+  const n = R.NVDA.shareBasis.sba;
+  assert.equal(n.nRsu, 189e6);
+  assert.equal(n.asOf, "2026-01-25");
+  assert.equal(n.uc, 14.8e9);
+  // PLTR: ausübbare Optionen nur als „erdient und erwartet erdient, davon ausübbar“ gemeldet; Stichtag des 10-K (UC nur dort)
+  const p = R.PLTR.shareBasis.sba;
+  assert.equal(p.asOf, "2025-12-31");
+  assert.ok(p.nEx > 0 && p.nEx <= p.nOut && Number.isFinite(p.kEx), JSON.stringify(p));
+  // synthetisch: Angaben zu verschiedenen Stichtagen ohne gemeinsamen Stichtag -> kein Detailmodus
+  const f = withSba(fx("KO"));
+  G(f.facts).EmployeeServiceShareBasedCompensationNonvestedAwardsTotalCompensationCostNotYetRecognized.units.USD[0].end = "2026-06-30";
+  const r = analyze("KO", f.facts);
+  assert.equal(r.shareBasis.kind, "tsm");
+});
+
+test("F4: Zusatzaktien aus Termingeschäften über eigene Aktien und Optionsscheinen gehören zur Aktienbasis (O; synthetisch)", () => {
+  // Realty Income Q3 2026: 0,665 Mio. aus Vergütung + 1,189 Mio. aus Termingeschäften (Forward-Verkäufe eigener Aktien)
+  const o = R.O.shareBasis;
+  assert.equal(o.tsm.how, "tag");
+  assert.ok(near(o.other, 1.189e6, 1) && near(o.incr, 0.665e6 + 1.189e6, 1), `${o.incr} / ${o.other}`);
+  assert.ok(near(o.shares, o.basic + o.incr, 1));
+  assert.equal(E.shareInstruments(o).find((x) => /Termingeschäfte/.test(x.inst)).where, "Aktienzahl (Zusatzaktien nach TSM), in den Zusatzaktien enthalten");
+  // Wandelanleihen: gemeldete Zusatzaktien aus Wandlung stecken in der verwässerten Zahl, sind aber schon als Schulden
+  // Anspruch -> aus der Differenz herausgerechnet (NVDA, Differenzmethode, synthetisch 20 Mio. im jüngsten Quartal)
+  const nv = analyze("NVDA", (() => { const f = fx("NVDA"); G(f.facts).IncrementalCommonSharesAttributableToConversionOfDebtSecurities = { units: { shares: [{ start: "2026-04-27", end: "2026-07-26", val: 20e6, filed: "2026-08-26", form: "10-Q" }] } }; return f.facts; })());
+  assert.equal(nv.shareBasis.tsm.how, "diff");
+  assert.ok(near(nv.shareBasis.tsm.conv, 20e6, 1));
+  assert.ok(near(nv.shareBasis.incr, R.NVDA.shareBasis.incr - 20e6, 1), String(nv.shareBasis.incr));
+  // Differenzmethode (verwässert − unverwässert) enthält Termingeschäfte/Optionsscheine bereits: kein zweites Mal
+  const diff = E.shareBasisOf({ sharesNow: 100e6, sharesNowKind: "dei", sba: {}, tsm: { incr: 3e6, other: 1e6, vested: 0, how: "diff" } }, { sbc: 10e6 }, 50);
+  assert.equal(diff.shares, 103e6);
+  // Detailmodus: Optionen/RSUs als Anspruch, Termingeschäfte/Optionsscheine weiter als Zusatzaktien
+  const sba = { optOut: { val: 10e6, end: "2025-12-31" }, optOutK: { val: 40, end: "2025-12-31" }, optEx: { val: 6e6, end: "2025-12-31" },
+    optExK: { val: 30, end: "2025-12-31" }, rsuNv: { val: 5e6, end: "2025-12-31" }, sbcUc: { val: 150e6, end: "2025-12-31" } };
+  const det = E.shareBasisOf({ sharesNow: 100e6, sharesNowKind: "dei", sba, tsm: { incr: 9e6, other: 2e6, vested: 0, how: "tag" } }, { sbc: 80e6 }, 50);
+  assert.equal(det.kind, "detailed");
+  assert.equal(det.shares, 102e6);
 });
 
 test("F4 (umgekehrt): eine Aktienbasis für Wert je Aktie, Börsenwert, D/E, Reverse-DCF und Multiples", () => {

@@ -283,6 +283,9 @@ const Engine = (() => {
       "DepreciationAmortizationAndOther"],
     sbc: ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
     interest: ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt", "InterestAndDebtExpense", "InterestExpenseOther"],
+    // Zinsergebnis (Zinsaufwand − Zinserträge; negativ = Nettoaufwand). Nur Ersatz, wenn kein Brutto-Zinsaufwand gemeldet ist
+    // (Banken melden hier den positiven Zinsüberschuss – wird nicht verwendet).
+    interestNet: ["InterestIncomeExpenseNet", "InterestIncomeExpenseNonoperatingNet"],
     tax: ["IncomeTaxExpenseBenefit"],
     dividends: ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends", "PaymentsOfOrdinaryDividends"],
     buybacks: ["PaymentsForRepurchaseOfCommonStock"],
@@ -295,6 +298,9 @@ const Engine = (() => {
     // Wandelanleihen/-vorzugsaktien stecken in der verwässerten Zahl, sind aber schon als Schulden bzw. Vorzugsaktien Anspruch
     sharesIncrConv: ["IncrementalCommonSharesAttributableToConversionOfDebtSecurities"],
     sharesIncrConvPref: ["IncrementalCommonSharesAttributableToConversionOfPreferredStock"],
+    // übrige verwässernde Instrumente ohne Bezug zur Vergütung und ohne Bilanzanspruch (Termingeschäfte über eigene Aktien,
+    // Optionsscheine): stecken in der verwässerten Zahl, gehören in jedem Modus zur Aktienbasis
+    sharesIncrOther: ["IncrementalCommonSharesAttributableToEquityForwardAgreements", "IncrementalCommonSharesAttributableToCallOptionsAndWarrants"],
     // Wertänderungen von Aktienbeteiligungen im Ergebnis (ASC 321): nicht operativ, werden für die Bewertung herausgerechnet
     eqGain: ["EquitySecuritiesFvNiGainLoss", "EquitySecuritiesFvNiUnrealizedGainLoss"],
     // Überleitung: Zinserträge auf Cash/Wertpapiere und Ausschüttungen von at-equity-Beteiligungen stecken im operativen Cashflow
@@ -348,22 +354,28 @@ const Engine = (() => {
     // noch nicht gebuchter Vergütungsaufwand nicht erdienter Zuteilungen
     optOut: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsOutstandingNumber"],
     optOutK: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsOutstandingWeightedAverageExercisePrice"],
-    optEx: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsExercisableNumber"],
-    optExK: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsExercisableWeightedAverageExercisePrice"],
-    rsuNv: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardEquityInstrumentsOtherThanOptionsNonvestedNumber"],
+    // ausübbare Optionen: Bestandsrechnung (ASC 718-10-50-2(c)) oder Angabe „erdient und erwartet erdient, davon derzeit
+    // ausübbar“ (ASC 718-10-50-2(e)(2)(ii)) – dieselbe Größe, zweiter Tag nur als Ersatz
+    optEx: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsExercisableNumber",
+      "ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsVestedAndExpectedToVestExercisableNumber"],
+    optExK: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsExercisableWeightedAverageExercisePrice",
+      "ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsVestedAndExpectedToVestExercisableWeightedAverageExercisePrice"],
+    // nicht erdiente RSUs/PSUs; Ersatz: ausstehende Nicht-Options-Instrumente (RSUs/PSUs sind bis zur Erdienung ausstehend)
+    rsuNv: ["ShareBasedCompensationArrangementByShareBasedPaymentAwardEquityInstrumentsOtherThanOptionsNonvestedNumber",
+      "ShareBasedCompensationArrangementByShareBasedPaymentAwardNonOptionEquityInstrumentsOutstandingNumber"],
     sbcUc: ["EmployeeServiceShareBasedCompensationNonvestedAwardsTotalCompensationCostNotYetRecognized"],
   };
   // Tags, die kurz- UND langfristige Wertpapiere zusammen enthalten: kommt stInv aus einem davon, wird ltSec nicht zusätzlich addiert
   const SEC_TOTAL_TAGS = new Set(["AvailableForSaleSecuritiesDebtSecurities"]);
   // Posten, die nur in US-Dollar übernommen werden (Prüfregel Einheit)
   const STRICT_USD = new Set(["ltSec", "nci", "nciRedeemable", "nciTotal", "pref", "prefLiq", "pensionFunded", "pensionLiab", "intInc", "eqDist", "niCommon", "prefDiv",
-    "profitLoss", "niParent", "niNci", "eqMethodInc", "discOps", "sbcUc"]);
+    "profitLoss", "niParent", "niNci", "eqMethodInc", "discOps", "sbcUc", "interestNet"]);
   // Pensionswerte und Angaben zur aktienbasierten Vergütung werden meist nur zum Geschäftsjahresende ermittelt:
   // letzter Wert bis 380 Tage vor dem Bilanzstichtag
   const ANNUAL_ONLY = new Set(["pensionFunded", "pensionLiab", "optOut", "optOutK", "optEx", "optExK", "rsuNv", "sbcUc"]);
   // Einheiten der Angaben zur aktienbasierten Vergütung
   const SBA_UNIT = { optOut: "shares", optEx: "shares", rsuNv: "shares", optOutK: "USD/shares", optExK: "USD/shares", sbcUc: "USD" };
-  const PER_SHARE = { eps: -1, dps: -1, sharesDil: 1, sharesOut: 1, sharesBasic: 1, sharesIncrSbc: 1, sharesIncrConv: 1, sharesIncrConvPref: 1, optOut: 1, optEx: 1, rsuNv: 1, optOutK: -1, optExK: -1 };
+  const PER_SHARE = { eps: -1, dps: -1, sharesDil: 1, sharesOut: 1, sharesBasic: 1, sharesIncrSbc: 1, sharesIncrConv: 1, sharesIncrConvPref: 1, sharesIncrOther: 1, optOut: 1, optEx: 1, rsuNv: 1, optOutK: -1, optExK: -1 };
 
   function unitEntries(facts, tag, strictUnit) {
     const f = facts && facts.facts && facts.facts["us-gaap"] && facts.facts["us-gaap"][tag];
@@ -591,6 +603,9 @@ const Engine = (() => {
   //  Stufe 1 gemeldet: Jahreswert der Periode, auch aus einem anderen Zins-Tag (Tags in Prioritätsreihenfolge).
   //  Stufe 2 zusammengesetzt: TTM = Jahreswert + laufendes YTD − Vorjahres-YTD, oder gemeldete Quartals-/YTD-Werte eines Tags,
   //          die den Zeitraum lückenlos abdecken.
+  //  Stufe 2 netto: gemeldetes Zinsergebnis der Periode als Nettozinsaufwand (InterestIncomeExpenseNet < 0), nur wenn kein
+  //          Brutto-Zinsaufwand und keine Zinserträge gesondert gemeldet sind (dann sind die Zinserträge mit dem Zinsaufwand aus
+  //          dem FCFF herausgerechnet, keine Doppelzählung) und – wie Stufe 3 – plausibel (Satz, Quartalszinsen).
   //  Stufe 3 Schätzung (gekennzeichnet): a) operatives Ergebnis − Vorsteuergewinn (enthält auch übrige nicht-operative Posten),
   //          nur wenn plausibel: Satz auf die Finanzschulden 1–15 % und – soweit gemeldet – vereinbar mit den Quartalszinsen
   //          der Periode; b) zuletzt gemeldeter Zinssatz (Stufe 1/2, höchstens 3 Jahre alt) × durchschnittliche Finanzschulden.
@@ -652,9 +667,14 @@ const Engine = (() => {
         else lagCand = { stage: 1, kind: "reported", tag, val: ttmInt.val, lag: lastFy };
       }
       if (!src) { const t = tileIn(per, S, E); if (t) src = { stage: 2, kind: "composed", how: "pieces", n: t.pieces.length, tag: t.tag, val: t.val, from: t.from, to: t.to }; }
-      if (!src && lagCand) src = lagCand;
       const Q = src ? null : quartersIn(per, S, E);
       const qOk = (v) => !Q || (v >= 0.9 * Q.sum && v <= 1.25 * Q.sum * 4 / Q.n);
+      const rateOk = (v) => !(debtRef > 0) || (v / debtRef >= INT_RATE_BAND[0] && v / debtRef <= INT_RATE_BAND[1]);
+      const netEnd = r.isTTM ? r.flowEnd && r.flowEnd.interestNet : E;
+      if (!src && isNum(r.interestNet) && r.interestNet < 0 && !isNum(r.intInc) && netEnd && Math.abs(days(netEnd, E)) <= 10
+        && rateOk(-r.interestNet) && qOk(-r.interestNet))
+        src = { stage: 2, kind: "net", how: "net", tag: r.src && r.src.interestNet ? r.src.interestNet.tag : null, val: -r.interestNet, q: Q };
+      if (!src && lagCand) src = lagCand;
       if (!src && debtRef > 0) {
         const est = r.opIncome - r.pretax, rate = est / debtRef;
         if (isNum(est) && est > 0 && rate >= INT_RATE_BAND[0] && rate <= INT_RATE_BAND[1] && qOk(est))
@@ -717,6 +737,9 @@ const Engine = (() => {
     };
     const dil = [...ents(F.sharesDil, SHARES_DIL_TAG), ...ents(F.sharesDil, SHARES_BD_TAG)].filter(fresh).sort(order);
     const basic = ents(F.sharesBasic).sort(order), incrT = ents(F.sharesIncrSbc), convD = ents(F.sharesIncrConv), convP = ents(F.sharesIncrConvPref);
+    // je Tag getrennt (dieselbe Periode kann in mehreren Tags gemeldet sein): Summe der übrigen Zusatzaktien
+    const othT = (F.sharesIncrOther ? F.sharesIncrOther.per : []).map((p) => ents(F.sharesIncrOther, p.tag));
+    const otherOf = (e) => sum(othT.map((arr) => { const x = same(arr, e); return x && x.val > 0 ? adj(x) : 0; }));
     if (!dil.length) {
       // keine verwässerte Zahl gemeldet: nur der Überschuss der unverwässerten Zahl
       const b = basic.find(fresh);
@@ -725,12 +748,14 @@ const Engine = (() => {
     let first = null;
     for (const e of dil) {
       if (days(e.end, dil[0].end) > 730) break;
-      let incr, how, conv = 0;
+      let incr, how, conv = 0, other = 0;
       const b = same(basic, e);
       if (e.tag === SHARES_BD_TAG) { incr = 0; how = "basicAndDiluted"; }
       else {
         const t = same(incrT, e);
-        if (t && t.val >= 0 && t.val <= 0.3 * e.val) { incr = adj(t); how = "tag"; }
+        other = otherOf(e);
+        // gemeldeter Zuwachs aus Vergütung + übrige Zusatzaktien (in der Differenz verwässert − unverwässert schon enthalten)
+        if (t && t.val >= 0 && t.val <= 0.3 * e.val) { incr = adj(t) + other; how = "tag"; }
         else {
           if (!b || b.val > e.val || e.val - b.val > 0.3 * e.val) continue;
           const c1 = same(convD, e), c2 = same(convP, e);
@@ -738,20 +763,27 @@ const Engine = (() => {
           incr = Math.max(0, adj(e) - adj(b) - conv); how = "diff";
         }
       }
-      const r = { incr, how, conv, tag: how === "tag" ? "IncrementalCommonSharesAttributableToShareBasedPaymentArrangements" : e.tag,
+      const r = { incr, how, conv, other, tag: how === "tag" ? "IncrementalCommonSharesAttributableToShareBasedPaymentArrangements" : e.tag,
         start: e.start, end: e.end, dil: adj(e), basic: b ? adj(b) : NaN, ...vestedOf(how === "basicAndDiluted" ? (b || e) : b) };
       if (!first) first = r;
-      if (incr > 0 || how === "basicAndDiluted") return r === first ? r : { ...r, prior: true, current: first, vested: first.vested, outRef: first.outRef };
+      if (incr > 0 || how === "basicAndDiluted") return r === first ? r : { ...r, prior: true, current: first, vested: first.vested, outRef: first.outRef, other: first.other };
     }
     return first;
   }
-  // Angaben zur bestehenden aktienbasierten Vergütung (Anhang des letzten 10-K, höchstens 380 Tage vor dem Bilanzstichtag)
+  // Angaben zur bestehenden aktienbasierten Vergütung (Anhang des letzten 10-K, höchstens 380 Tage vor dem Bilanzstichtag).
+  // Gemeinsamer Stichtag: das jüngste Datum, zu dem jede im Zeitfenster gemeldete Angabe vorliegt (z. B. Anzahl nur im 10-K,
+  // noch nicht gebuchter Aufwand auch im 10-Q); gibt es keins, gilt je Angabe die jüngste (kein Detailmodus, siehe sameDate).
   const SBA_KEYS = ["optOut", "optOutK", "optEx", "optExK", "rsuNv", "sbcUc"];
   function sbaItems(I, splits, balEnd) {
     const out = {};
+    const inWin = (e) => { const d = days(e, balEnd); return d >= -10 && d <= 380; };
+    const avail = SBA_KEYS.filter((k) => [...I[k].map.keys()].some(inWin));
+    const cands = [...new Set(avail.flatMap((k) => [...I[k].map.keys()].filter(inWin)))].sort().reverse();
+    const common = cands.find((d) => avail.every((k) => nearKey(I[k].map, d, 10) !== undefined));
     for (const k of SBA_KEYS) {
       let v = null;
-      for (const [e, x] of I[k].map) { const d = days(e, balEnd); if (d >= -10 && d <= 380 && (!v || e > v.end)) v = x; }
+      if (common && avail.includes(k)) v = getNear(I[k].map, common, 10);
+      else for (const [e, x] of I[k].map) if (inWin(e) && (!v || e > v.end)) v = x;
       out[k] = v ? { val: adjustPerShare(k, v, splits), end: v.end, tag: v.tag } : null;
       // irgendwann gemeldet (zur Unterscheidung „nicht gemeldet“ / „nicht aktuell“)
       out[k + "Ever"] = I[k].map.size > 0;
@@ -830,7 +862,7 @@ const Engine = (() => {
     };
     const years = fyEnds.map((e) => rec(e, (k) => flowAt(k, e), e));
     // Herkunft einzelner Stromgrößen (Tag) für Überlappungsprüfung und Überleitung
-    const flowTags = (r, end) => { for (const k of ["netIncome", "intInc", "eqDist", "pretax", "interest"]) { const v = getNear(F[k].map, end, 10); if (v) r.src[k] = { tag: v.tag, end: v.end, status: "ok" }; } };
+    const flowTags = (r, end) => { for (const k of ["netIncome", "intInc", "eqDist", "pretax", "interest", "interestNet"]) { const v = getNear(F[k].map, end, 10); if (v) r.src[k] = { tag: v.tag, end: v.end, status: "ok" }; } };
     for (const y of years) flowTags(y, y.end);
     for (const y of years) { y._rawShares = y.sharesDil; y._rawEps = y.eps; y._rawDps = y.dps; y._rawSharesOut = y.sharesOut; }
     let heur = [];
@@ -914,7 +946,11 @@ const Engine = (() => {
       sharesNowDate = ttm.balanceDate;
     }
     // Aktienbasis (F4): Zusatzaktien nach TSM und Angaben zu Optionen/RSUs
-    const tsm = tsmIncrement(F, I, deiByEnd, splits, ttm.end);
+    // Zusatzaktien-Tags aus allen gemeldeten Einträgen (auch Tags, die bisher nur in 10-Q-Quartalen vorkommen; die Reihen in F
+    // führen nur Tags mit Jahreswerten)
+    const allEnts = (k) => ({ per: FLOW[k].map((tag) => ({ tag, ents: unitEntries(facts, tag, "shares") })).filter((p) => p.ents.length) });
+    const tsm = tsmIncrement({ ...F, sharesIncrSbc: allEnts("sharesIncrSbc"), sharesIncrConv: allEnts("sharesIncrConv"),
+      sharesIncrConvPref: allEnts("sharesIncrConvPref"), sharesIncrOther: allEnts("sharesIncrOther") }, I, deiByEnd, splits, ttm.end);
     const sba = sbaItems(I, splits, balEnd);
 
     // Perioden, deren genutzte Aktienanzahl skaliert werden musste (nur für den Hinweis)
@@ -961,7 +997,10 @@ const Engine = (() => {
     // werden sie nach Steuern aus der bewerteten Cashflow-Basis herausgerechnet. Rendite > 10 % auf den Bestand:
     // Der Tag enthält vermutlich auch operative Zinsen (z. B. Kundenfinanzierung) -> nicht verwendet.
     const cashRef = Math.max(r.cashAll, prev && isNum(prev.cashAll) ? prev.cashAll : 0);
-    r.intIncStatus = !isNum(r.intInc) ? "unknown" : r.intInc <= 0 ? "zero" : cashRef > 0 && r.intInc / cashRef <= 0.10 ? "ok" : "implausible";
+    // Zinsaufwand als Nettozinsaufwand gemeldet (Stufe 2 netto): die Zinserträge sind darin verrechnet und fallen mit dem
+    // Zurückaddieren der Zinsen aus dem FCFF heraus
+    const inNet = !isNum(r.intInc) && r.interestSrc && r.interestSrc.kind === "net";
+    r.intIncStatus = inNet ? "inNet" : !isNum(r.intInc) ? "unknown" : r.intInc <= 0 ? "zero" : cashRef > 0 && r.intInc / cashRef <= 0.10 ? "ok" : "implausible";
     r.intIncAT = r.intIncStatus === "ok" ? r.intInc * (1 - r.taxRate) : 0;
     // At-equity-Beteiligungen: Ausschüttungen stecken im operativen Cashflow. Der Buchwert wird nur addiert, wenn sie
     // bekannt sind und herausgerechnet werden; sonst wird er nur ausgewiesen.
@@ -1620,8 +1659,9 @@ const Engine = (() => {
       // Anpassungen der Cashflow-Basis (bereits im Cashflow enthaltene Erträge)
       const cfAdjust = [];
       if (ttm.intIncStatus === "ok") cfAdjust.push({ key: "intInc", label: "Zinserträge nach Steuern", value: -ttm.intIncAT, status: "applied", ...src("intInc") });
-      else if (ttm.cashAll > 0 && ttm.intIncStatus !== "zero") cfAdjust.push({ key: "intInc", label: "Zinserträge", value: NaN, status: "shown", ...src("intInc"),
-        note: ttm.intIncStatus === "implausible" ? `Tag ${S.intInc ? S.intInc.tag : ""} ergibt ${fmtP(ttm.intInc / ttm.cashAll, 0)} auf den Bestand – enthält vermutlich operative Zinsen, nicht herausgerechnet` : ttm.intIncStatus === "zero" ? "keine gemeldet" : "nicht als Standard-Tag gemeldet – stecken im operativen Cashflow und werden über den Bestand evtl. doppelt gezählt" });
+      else if (ttm.cashAll > 0 && ttm.intIncStatus !== "zero") cfAdjust.push({ key: "intInc", label: "Zinserträge", value: NaN, status: ttm.intIncStatus === "inNet" ? "inCf" : "shown", ...src(ttm.intIncStatus === "inNet" ? "interestNet" : "intInc"),
+        note: ttm.intIncStatus === "inNet" ? "im gemeldeten Nettozinsaufwand verrechnet – mit den Zinsen aus der Cashflow-Basis (FCFF) herausgerechnet"
+          : ttm.intIncStatus === "implausible" ? `Tag ${S.intInc ? S.intInc.tag : ""} ergibt ${fmtP(ttm.intInc / ttm.cashAll, 0)} auf den Bestand – enthält vermutlich operative Zinsen, nicht herausgerechnet` : ttm.intIncStatus === "zero" ? "keine gemeldet" : "nicht als Standard-Tag gemeldet – stecken im operativen Cashflow und werden über den Bestand evtl. doppelt gezählt" });
       if (ttm.eqMethodAdd && ttm.eqDist > 0) cfAdjust.push({ key: "eqDist", label: "Ausschüttungen at-equity-Beteiligungen", value: -ttm.eqDist, status: "applied", ...src("eqDist") });
       assumptions.bridgeItems = items;
       assumptions.bridgeEquity = equityVal;
@@ -2232,6 +2272,7 @@ const Engine = (() => {
     if (!src) return "nicht ermittelt";
     const per = src.from && src.to ? ` (${fmtD(src.from)}–${fmtD(src.to)})` : "";
     if (src.stage === 1) return src.lag ? `gemeldet, Geschäftsjahr bis ${fmtD(src.lag)} (neuere Quartale fehlen)` : "gemeldet";
+    if (src.stage === 2 && src.kind === "net") return `gemeldet als Nettozinsaufwand (Zinsergebnis ${src.tag || "InterestIncomeExpenseNet"}, Zinserträge darin verrechnet und nicht gesondert gemeldet)`;
     if (src.stage === 2) return src.how === "ytd" ? `gemeldet, TTM aus Jahres- und Quartals-/YTD-Werten${per}` : `gemeldet, TTM aus ${src.n} lückenlosen Teilperioden${per}`;
     if (src.stage === 3 && src.how === "opPretax") return `geschätzt: operatives Ergebnis − Vorsteuergewinn (${fmtP(src.rate)} auf die Ø-Finanzschulden)${src.q ? `, vereinbar mit ${src.q.n} gemeldeten Quartalen` : ""}`;
     if (src.stage === 3) return `geschätzt: zuletzt gemeldeter Zinssatz ${fmtP(src.rate)} (Geschäftsjahr bis ${fmtD(src.refEnd)}) × Ø-Finanzschulden`;
@@ -2266,7 +2307,7 @@ const Engine = (() => {
     // SBC gar nicht gemeldet: weder Abzug im Cashflow noch Verwässerung prüfbar – wie bei gemeldeter SBC behandeln
     // (keine stillschweigende Null), wo die Aktienbasis keine verwässerte Zahl enthält
     const sbcUnknown = !isNum(ttm.sbc), dilRisk = sbcOn || sbcUnknown;
-    const res = { basic, basicKind: fund.sharesNowKind, basicDate: fund.sharesNowDate, stale: fund.sharesStale || null, shares: basic, claim: 0, incr: 0, vested: 0, kind: "none", sbcOn, sbcUnknown, penalty: 0, missing: [], tsm: t || null };
+    const res = { basic, basicKind: fund.sharesNowKind, basicDate: fund.sharesNowDate, stale: fund.sharesStale || null, shares: basic, claim: 0, incr: 0, vested: 0, other: 0, kind: "none", sbcOn, sbcUnknown, penalty: 0, missing: [], tsm: t || null };
     if (!(basic > 0)) return res;
     const v = (k) => (a[k] && isNum(a[k].val) ? a[k].val : NaN);
     const nOut = v("optOut"), nEx = v("optEx"), kOut = v("optOutK"), kEx = v("optExK"), nRsu = v("rsuNv"), uc = v("sbcUc");
@@ -2295,7 +2336,9 @@ const Engine = (() => {
       // erdiente, noch nicht ausgegebene Aktien: Überschuss der unverwässerten Zahl ohne die ausübbaren Optionen (bei der
       // Zwei-Klassen-Methode stecken diese dort schon; sie sind oben als Anspruch erfasst)
       const vested = t ? Math.max(0, nz(t.vested) - nEx0) : 0;
-      Object.assign(res, { kind: "detailed", claim, vested, shares: basic + vested, parts: { nEx: nEx0, kEx: nEx0 > 0 ? kEx : NaN, vEx, nNv, kNv, vNv, nRsu, vRsu, uc, cover, price: S } });
+      // Termingeschäfte/Optionsscheine sind keine Vergütung: Zusatzaktien nach TSM auch im Detailmodus
+      const other = t ? nz(t.other) : 0;
+      Object.assign(res, { kind: "detailed", claim, vested, other, shares: basic + vested + other, parts: { nEx: nEx0, kEx: nEx0 > 0 ? kEx : NaN, vEx, nNv, kNv, vNv, nRsu, vRsu, uc, cover, price: S } });
       return res;
     }
     if (fund.sharesNowKind === "diluted") {
@@ -2304,7 +2347,7 @@ const Engine = (() => {
     }
     if (t) {
       const incr = t.incr, vested = nz(t.vested);
-      Object.assign(res, { kind: t.how === "basicOnly" ? "basicOnly" : t.prior ? "tsmPrior" : "tsm", incr, vested, shares: basic + incr + vested });
+      Object.assign(res, { kind: t.how === "basicOnly" ? "basicOnly" : t.prior ? "tsmPrior" : "tsm", incr, vested, other: nz(t.other), shares: basic + incr + vested });
       // Näherung wesentlich (≥ 2 % der Aktienzahl) oder aus einer Vorperiode: Konfidenzabzug; nur unverwässerte Zahl gemeldet
       // bei aktienbasierter Vergütung: Verwässerung unbekannt
       res.penalty = t.prior ? 0.5 : t.how === "basicOnly" ? (dilRisk ? 0.5 : 0) : (incr + vested) / basic >= SHARE_TSM_MATERIAL ? 0.25 : 0;
@@ -2326,6 +2369,7 @@ const Engine = (() => {
       { inst: "Erdiente, noch nicht ausgegebene Aktien", where: det ? "nicht gesondert erfasst (kein Standard-Tag)" : tsmTxt, missing: det },
       { inst: "Noch nicht gebuchter Aufwand bestehender Zuteilungen (UC)", where: "SBC-Abzug im Cashflow" + (det ? " (im Anspruch gekürzt)" : sb.kind.startsWith("tsm") ? " (bei der TSM Teil der fiktiven Ausübungserlöse)" : ""), val: det ? -P.cover : NaN },
       { inst: "Künftige Zuteilungen", where: sb.sbcOn ? "SBC-Abzug im Cashflow" : sb.sbcUnknown ? "nicht erfasst: SBC nicht gemeldet (kein Abzug im Cashflow)" : "kein SBC gemeldet (0)", missing: !!sb.sbcUnknown },
+      { inst: "Termingeschäfte über eigene Aktien, Optionsscheine", where: sb.other > 0 ? "Aktienzahl (Zusatzaktien nach TSM)" + (det ? "" : ", in den Zusatzaktien enthalten") : "keine gemeldet", n: sb.other > 0 ? sb.other : NaN },
       { inst: "Wandelanleihen/-vorzugsaktien", where: "Schulden bzw. Vorzugsaktien in der Überleitung" + (sb.tsm && sb.tsm.conv > 0 ? " (Zusatzaktien aus der TSM-Zahl herausgerechnet)" : "") },
     ];
     return rows;
@@ -2435,6 +2479,7 @@ const Engine = (() => {
     const intSrc = ttm.interestSrc || { stage: null, kind: "none" };
     const useFcffV = !!A.useFcff;
     let intPenalty = 0;
+    if (fcfRelevant && intSrc.kind === "net") sepIssues.push(`Zinsaufwand im TTM ${interestSourceText(intSrc)} (${fmtM(ttm.interest)}) – Untergrenze des Brutto-Zinsaufwands`);
     if (fcfRelevant && intSrc.stage >= 3) {
       sepIssues.push(`Zinsaufwand im TTM ${interestSourceText(intSrc)} (${fmtM(ttm.interest)})${useFcffV ? " – fließt in Fremdkapitalkosten und FCFF ein" : ""}`);
       if (useFcffV) intPenalty = intSrc.stage === 4 ? 0.75 : 0.5;
@@ -2992,7 +3037,8 @@ const Engine = (() => {
       if (!sb || !(sb.basic > 0)) return "";
       const src = { dei: "Deckblatt ", balance: "Bilanz " }[sb.basicKind] || "";
       const parts = [`${src}${nf(1).format(sb.basic / 1e6)} Mio. (Stand ${sb.basicDate || "–"}${sb.stale ? `; Deckblatt zuletzt ${sb.stale.date}, veraltet` : ""})`];
-      if (sb.incr > 0) parts.push(`+ ${nf(1).format(sb.incr / 1e6)} Mio. Zusatzaktien nach TSM (${sb.tsm.start}–${sb.tsm.end}${sb.kind === "tsmPrior" ? ", Vorperiode" : ""})`);
+      if (sb.incr > 0) parts.push(`+ ${nf(1).format(sb.incr / 1e6)} Mio. Zusatzaktien nach TSM (${sb.tsm.start}–${sb.tsm.end}${sb.kind === "tsmPrior" ? ", Vorperiode" : ""}${sb.other > 0 ? `; davon ${nf(1).format(sb.other / 1e6)} Mio. aus Termingeschäften/Optionsscheinen` : ""})`);
+      else if (sb.kind === "detailed" && sb.other > 0) parts.push(`+ ${nf(1).format(sb.other / 1e6)} Mio. Zusatzaktien aus Termingeschäften/Optionsscheinen nach TSM (${sb.tsm.start}–${sb.tsm.end})`);
       if (sb.vested > 0) parts.push(`+ ${nf(1).format(sb.vested / 1e6)} Mio. erdiente, nicht ausgegebene Aktien (unverwässerte Durchschnittszahl über den ausstehenden Aktien)`);
       return `${Engine.SHARE_KIND_TEXT[sb.kind] || ""}: ${parts.join(" ")}`;
     }
@@ -3012,7 +3058,7 @@ const Engine = (() => {
       <td>${isNum(x.value) ? (x.value < 0 ? "−" : x.status === "applied" && x.key !== "pvExplicit" ? "+" : "") + fmtM(Math.abs(x.value)) : "–"}</td><td style="text-align:left" class="small">${srcTxt(x)}${x.note ? (x.tag ? "<br>" : "") + esc(x.note) : ""}</td></tr>`;
     const bridgeTable = A.bridgeItems ? `<h3 style="margin-top:14px">Überleitung zum Wert je Stammaktie (DCF, Basisszenario)</h3>
       <div class="tscroll"><table><tbody>${A.bridgeItems.map(bRow).join("")}
-        <tr class="sub"><td style="text-align:left"><b>= Eigenkapitalwert der Stammaktionäre</b></td><td><b>${fmtM(A.bridgeEquity)}</b></td><td></td></tr>
+        <tr class="sub"><td style="text-align:left"><b>= Eigenkapitalwert der Stammaktionäre${A.shareClaim > 0 ? " (vor Optionen und RSUs)" : ""}</b></td><td><b>${fmtM(A.bridgeEquity)}</b></td><td></td></tr>
         ${A.shareClaim > 0 ? `<tr><td style="text-align:left">Optionen und RSUs (Anspruch zum inneren Wert, abzüglich noch nicht gebuchtem Aufwand)</td><td>−${fmtM(A.shareClaim)}</td><td style="text-align:left" class="small">Anhang 10-K, Stand ${esc(res.shareBasis.sba.asOf || "–")}</td></tr>` : ""}
         <tr class="sub"><td style="text-align:left"><b>÷ ${nf(0).format(res.shares / 1e6)} Mio. Aktien = Wert je Aktie</b><br><span class="small">${esc(shareBasisLine(res))}</span></td><td><b>${fmtUsd(A.bridgePerShare)}</b></td><td></td></tr>
       </tbody></table></div>
@@ -3028,7 +3074,7 @@ const Engine = (() => {
     const histTable = `<div class="tscroll"><table><thead><tr><th>GJ-Ende</th>${yrs.map((y) => `<th>${y.end}</th>`).join("")}<th>TTM</th></tr></thead><tbody>
       ${[["Umsatz", "revenue", fmtM], ["EBIT", "ebit", fmtM],
         ["Vorsteuergewinn", "pretax", (x, y) => fmtM(x) + (y.pretaxSrc && (y.pretaxSrc.status === "check" || y.pretaxSrc.status === "derived") ? " (Prüfwert)" : "")],
-        ["Zinsaufwand", "interest", (x, y) => { const s = y.interestSrc || {}; return s.stage === 4 ? fmtM(x) + " (annualisiert)" : s.stage === 3 ? fmtM(x) + " (geschätzt)" : fmtM(x); }],
+        ["Zinsaufwand", "interest", (x, y) => { const s = y.interestSrc || {}; return s.stage === 4 ? fmtM(x) + " (annualisiert)" : s.stage === 3 ? fmtM(x) + " (geschätzt)" : s.kind === "net" ? fmtM(x) + " (netto)" : fmtM(x); }],
         ["Nettogewinn", "netIncome", fmtM], ["EPS (verw.)", "eps", (x) => isNum(x) ? nf(2).format(x) : "–"], ["Oper. Cashflow", "ocf", fmtM], ["Capex", "capex", (x, y) => y.capexStatus === "unknown" ? "unbekannt" : fmtM(x) + (y.capexStatus === "estimated" ? " (geschätzt)" : "")], ["SBC", "sbc", fmtM], ["FCF nach SBC", "fcfAdj", fmtM], ["Eigenkapital", "equity", fmtM], ["Nettoverschuldung", "netDebt", fmtM], ["Aktien (verw.)", "sharesDil", (x) => isNum(x) ? nf(0).format(x / 1e6) + " Mio." : "–"], ["ROIC", "roic", fmtP], ["Oper. Marge", "opMargin", fmtP]]
         .map(([n, k, fm]) => {
           // nur der Capex-Formatierer braucht die ganze Periode (Status); fmtP darf kein zweites Argument bekommen (Nachkommastellen)
