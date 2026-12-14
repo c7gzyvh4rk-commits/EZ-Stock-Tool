@@ -3,6 +3,8 @@
 //   node tools/report.mjs                      -> aktuelle Engine, Markdown-Tabelle
 //   node tools/report.mjs --html alt.html      -> Engine aus einer anderen index.html (z. B. alter Stand aus git)
 //   node tools/report.mjs --json out.json      -> zusätzlich Rohwerte als JSON
+//   node tools/report.mjs --sources            -> zusätzlich Zinsquelle, Vorsteuergewinn und Aktienbasis je Firma
+//                                                 (ältere Stände ohne diese Angaben zeigen „–“)
 //
 // Alle Läufe nutzen dieselben Fixtures, Kurse, Bewertungsstichtage und denselben risikofreien Zins
 // (tests/fixtures/DGS10.csv), damit sich Unterschiede allein aus der Methodik ergeben.
@@ -49,6 +51,12 @@ for (const t of TICKERS) {
     implied: v.implied ? (v.implied.kind === "pb" ? v.implied.roeImpl : v.implied.cagr) : NaN, impliedKind: v.implied && v.implied.kind, impliedR: v.impliedR ? v.impliedR.r : v.implied && v.implied.kind === "pb" ? v.implied.rImpl : NaN, tvShare: a.tvShare,
     methods: v.methods.map((m) => `${m.name}: ${num(m.mid)}`).join("; "),
     issues: r.dataIssues.length,
+    // Herkunft der Daten (Audit F1/F2/F4); ältere Engine-Stände liefern diese Felder nicht
+    interest: r.ttm.interest, interestStage: r.interestSource ? r.interestSource.stage : undefined,
+    interestText: r.interestSource ? r.interestSource.text : (Number.isFinite(r.ttm.interest) ? "gemeldet (keine Quellenangabe)" : "fehlt"),
+    pretax: r.ttm.pretax, pretaxStatus: r.pretaxSource ? r.pretaxSource.status : "–",
+    shares: r.shares, sharesBasic: r.sharesBasic ?? r.shares, shareKind: r.shareBasis ? `${r.shareBasis.kind} (${r.shareBasis.basicKind}${r.shareBasis.stale ? `, Deckblatt veraltet ${r.shareBasis.stale.date}` : ""})` : `basic (${r.sharesDate ? "dei " + r.sharesDate : "dei"})`,
+    shareClaim: r.shareBasis ? r.shareBasis.claim : 0, confParts: (r.confParts || []).map(([k, p]) => `${k} ${p}`).join("; "),
   });
 }
 
@@ -59,6 +67,12 @@ const md = [
     `| ${x.t} | ${x.type} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedKind === "pb" ? "ROE " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
 ].join("\n");
 console.log(md);
+if (args.includes("--sources")) {
+  const mio = (v) => num(v / 1e6, 1);
+  console.log("\n| Ticker | Zinsaufwand TTM (Mio. $) | Stufe | Zinsquelle | Vorsteuergewinn TTM (Mio. $) | Vorsteuer-Status | Aktienbasis (Mio.) | davon ausstehend (Mio.) | Basis-Art (Quelle der ausstehenden Aktien) |");
+  console.log("|---|---|---|---|---|---|---|---|---|");
+  for (const x of rows) if (!x.error) console.log(`| ${x.t} | ${num(x.interest / 1e6)} | ${x.interestStage ?? "–"} | ${x.interestText} | ${num(x.pretax / 1e6)} | ${x.pretaxStatus} | ${mio(x.shares)} | ${mio(x.sharesBasic)} | ${x.shareKind} |`);
+}
 if (args.includes("--methods")) for (const x of rows) if (!x.error) console.log(`\n${x.t}: ${x.methods}`);
 const jp = opt("--json");
 if (jp) fs.writeFileSync(jp, JSON.stringify(rows, null, 1));

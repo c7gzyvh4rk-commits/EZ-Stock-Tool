@@ -243,17 +243,20 @@ test("Endwert in der Bewertung: RONIC = rT, NOPAT-Marge nach bisheriger Definiti
   const intu = run("INTU");
   const m = intu.val.methods.find((x) => x.key === "dcfRev");
   assert.ok(near(m.mid, 472, 5), `INTU ${m.mid}`);
-  // keine neue Margenregel: Marge wie im bisherigen RONIC-Check
+  // Marge wie im bisherigen RONIC-Check, seit Audit F3 ohne die Erträge der in der Überleitung addierten Bestände
+  // (opMarginTv/netMarginTv; bei gemeldetem operativem Ergebnis ist opMarginTv = opMargin)
   const k = run("KO"), ka = k.val.assumptions;
   assert.equal(ka.tv.mode, "valueDriver");
-  assert.ok(near(ka.tv.margin, k.ttm.opMargin * (1 - k.ttm.taxRate), 1e-12), "Qualität: TTM-Marge nach Steuern");
+  assert.ok(near(k.ttm.opMarginTv, k.ttm.opMargin, 1e-12));
+  assert.ok(near(ka.tv.margin, k.ttm.opMarginTv * (1 - k.ttm.taxRate), 1e-12), "Qualität: TTM-Marge nach Steuern");
   const x = run("XOM"), xa = x.val.assumptions;
-  const med10 = Engine.quantile(x.years.slice(-10).map((y) => y.opMargin).filter(Engine.isNum), 0.5);
+  const med10 = Engine.quantile(x.years.slice(-10).map((y) => y.opMarginTv).filter(Engine.isNum), 0.5);
   assert.ok(near(xa.tv.margin, med10 * (1 - x.ttm.taxRate), 1e-12), "Zykliker: 10J-Median-Marge");
   const p = run("PLTR"), pa = p.val.assumptions;
   assert.equal(pa.useFcff, false);
   assert.equal(pa.tv.label, "Gewinn");
-  assert.ok(near(pa.tv.margin, p.ttm.netMargin, 1e-12), "Eigenkapitalebene: Gewinnmarge");
+  assert.ok(near(pa.tv.margin, p.ttm.netMarginTv, 1e-12), "Eigenkapitalebene: Gewinnmarge ohne Zinserträge auf addiertes Cash");
+  assert.ok(near(p.ttm.netMarginTv, (p.ttm.netIncome - p.ttm.intIncAT - p.ttm.eqIncUsed) / p.ttm.revenue, 1e-12));
   // Basisszenario: Endwert = NOPAT_{N+1}/rT (KO: konstanter Satz)
   const b = ka.dcfBase;
   assert.ok(near(b.cfT / (ka.rT - ka.gT), b.nopatNext / ka.rT, 1e-6 * b.nopatNext));
@@ -593,11 +596,13 @@ test("Banken-Rückrechnung: Markt-KBV außerhalb 0,3–4 -> außerhalb des Model
   }
 });
 
-test("Urteil nennt Abstand zum Basiswert und Spanne (TDG: „Teuer“ trotz deutlichem Abstand)", () => {
+// Bis f05f7af: TDG „Teuer“ bei Kurs > 50 % über dem Basiswert. Der Abstand war ein Artefakt fehlender Zinsen (Audit F1):
+// Seit der Zins-Quellenreihenfolge (Stufe 3, opInc − Vorsteuer) liegt der Basiswert nahe am Kurs, Urteil „Fair bewertet“.
+test("Urteil nennt Abstand zum Basiswert und Spanne (TDG nach F1-Korrektur: „Fair bewertet“)", () => {
   const r = run("TDG"), vd = r.val.verdict, I = r.val.intrinsic;
-  assert.equal(vd.label, "Teuer");
+  assert.equal(vd.label, "Fair bewertet");
   assert.ok(near(vd.dist.rel, r.price / I.mid - 1, 1e-12));
-  assert.ok(vd.dist.rel > 0.5, "Kurs deutlich über dem Basiswert, obwohl nur „Teuer“");
+  assert.ok(vd.dist.rel > 0 && vd.dist.rel < 0.3, `Abstand ${vd.dist.rel}`);
   assert.match(vd.dist.text, /^Kurs \d+ % über dem Basiswert von \$[\d.]+, Spanne \$[\d.]+–\$[\d.]+$/);
   const jpm = run("JPM").val.verdict;
   assert.match(jpm.dist.text, /unter dem Basiswert/);
@@ -957,7 +962,9 @@ test("Widersprüchlich nur ohne Strukturbruch (AAPL bei Kurs 150: DCF teuer, Mul
 
 test("MCD: in Mio. gemeldete Aktienanzahl (708.3 ‚shares‘) wird erkannt und skaliert", () => {
   const r = run("MCD"), a = r.val.assumptions;
-  assert.ok(near(r.shares, 705.8e6, 1e6), `Aktien ${r.shares}`);
+  // Deckblattzahl; die Aktienbasis enthält zusätzlich 1,7 Mio. Zusatzaktien nach TSM (Audit F4)
+  assert.ok(near(r.sharesBasic, 705.8e6, 1e6), `Aktien ${r.sharesBasic}`);
+  assert.ok(near(r.shares, 707.5e6, 1e6), `Aktienbasis ${r.shares}`);
   assert.ok(near(r.ttm.sharesDil, 708.3e6, 1e5));
   assert.ok(near(r.ttm.eps, 12.7, 0.1), `EPS ${r.ttm.eps}`);
   for (const y of r.years) assert.ok(y.sharesDil > 6e8 && y.sharesDil < 1.1e9, `${y.end}: ${y.sharesDil}`);

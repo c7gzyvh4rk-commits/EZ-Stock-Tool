@@ -91,13 +91,14 @@ Fett = Änderung gegenüber der Spalte davor. Die Schritte 4–6 ändern keinen 
 
 **3 Endwert.** Die bisherige Formel Cashflow × (1 + g)/(r − g) unterstellte je nach Firma eine beliebige Rendite auf Neuinvestitionen. Jetzt gilt NOPAT₁₁ × (1 − g/RONIC)/(rT − g) mit RONIC = rT.
 - Niedriger, wo die alte Formel eine Rendite auf Neuinvestitionen über den Kapitalkosten unterstellte. Implizite RONIC der alten Formel: INTU und DECK unbegrenzt (Cashflow im Endwert über dem NOPAT, Wachstum ohne Reinvestition), MCD 34 %, XOM 16 %, NVDA 16 %, KO 13 %. Werte: INTU 704 → 472 $, MCD 219 → 173 $, DECK 196 → 154 $, XOM 99 → 85 $, KO 58 → 50 $, NVDA 152 → 139 $.
-- Höher bei TDG 442 → 735 $: Der Cashflow im Endwert lag bei knapp der Hälfte des NOPAT (Reinvestition 52 %). Die alte Formel unterstellte damit eine Rendite auf Neuinvestitionen von 5 %, unter den Kapitalkosten von 8,5 %, also wertvernichtendes Wachstum. Urteil „Deutlich teuer“ → „Teuer“; der Kurs liegt aber 66 % über dem Basiswert.
+- Höher bei TDG 442 → 735 $: Der Cashflow im Endwert lag bei knapp der Hälfte des NOPAT (rechnerische Reinvestition 52 %). Die alte Formel unterstellte damit eine Rendite auf Neuinvestitionen von 5 %, unter den Kapitalkosten von 8,5 %. Urteil „Deutlich teuer“ → „Teuer“; der Kurs lag 66 % über dem Basiswert.
+  - **Korrektur (Audit F1, Dez. 2026):** Die Erklärung „Reinvestition 52 %, wertvernichtendes Wachstum“ war falsch. Sie ist ein Artefakt fehlender Zinsen. TDG meldet keinen Jahres-Zinsaufwand in den Standard-Tags, nur Quartalswerte. Der FCFF enthielt deshalb die Zinszahlungen von rund 2 Mrd. $ als Abfluss (FCFF = FCF nach Zinsen), während der NOPAT vor Zinsen gerechnet war. Die Lücke zwischen beiden erschien als „Reinvestition“, gleichzeitig wurden die vollen Schulden von 33,9 Mrd. $ abgezogen. Mit dem Zinsaufwand nach der Quellenreihenfolge (Stufe 3: operatives Ergebnis − Vorsteuergewinn = 2.047 Mio. $, gekennzeichnete Schätzung) liegt die Reinvestition bei 9 %, der Basiswert bei 1.077 $ und das Urteil bei „Fair bewertet“ (Kurs 13 % über dem Basiswert). Siehe [vergleich-2026-12-korrektur-2a.md](vergleich-2026-12-korrektur-2a.md).
 - Die eingepreisten Wachstumsraten ändern sich mit, weil der Reverse-DCF dasselbe Endwertmodell nutzt.
 
 **4 Banken, Urteil, Konfidenz, Größen-Check.**
 - Bei Banken rechnet die Rückrechnung jetzt das KBV-Modell rückwärts statt eines Gewinn-DCF. JPM: Markt-KBV 2,40 → eingepreist dauerhaft 15,2 % ROE (5J-Median 17,0 %, „im Rahmen“); bei ROE = 5J-Median rechtfertigen Eigenkapitalkosten von 8,8 % den Kurs (Modell 8,1 %).
 - Der Größen-Check (> 10 % p.a. bei > 50 Mrd. $ Umsatz) gilt nur noch für eingepreiste Umsatz-CAGRs. Vorher markiert: NVDA, KO, INTC, AAPL; jetzt nur NVDA. Bei KO, INTC und AAPL war eine Cashflow-CAGR mit einer Umsatz-Faustregel verglichen worden.
-- Urteile nennen jetzt Abstand und Spanne, z. B. TDG „Kurs 66 % über dem Basiswert von $735, Spanne $272–$1.131“.
+- Urteile nennen jetzt Abstand und Spanne, z. B. TDG „Kurs 66 % über dem Basiswert von $735, Spanne $272–$1.131“ (Stand dieses Vergleichs; nach der Zinskorrektur F1: „Kurs 13 % über dem Basiswert von $1.077“).
 
 ## Konfidenz
 

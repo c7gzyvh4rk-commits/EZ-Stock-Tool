@@ -21,7 +21,8 @@ Browser dürfen SEC- und Yahoo-Daten nicht direkt abrufen (CORS), und die SEC ve
 
 Der Endpunkt `/api` ist öffentlich. Deshalb gilt:
 
-- **Globale SEC-Grenze:** Alle Nutzer teilen sich den User-Agent aus `SEC_UA` und damit das Kontingent der SEC (höchstens 10 Anfragen/s je Absender). Ein Durable Object (`SecGate`, in `wrangler.toml` eingerichtet, auch im kostenlosen Tarif) lässt weltweit im Mittel 5 SEC-Abrufe/s durch, kurzfristig bis 10. Nur Abrufe, die nicht aus dem Cache kommen, zählen. Wer darüber liegt, wartet bis 1,5 s; danach antwortet der Worker mit **429** und `Retry-After`, und die Seite versucht es bis zu zweimal erneut. Ohne Durable Object (Variante B2) gilt dieselbe Grenze nur je Worker-Instanz.
+- **Globale SEC-Grenze:** Alle Nutzer teilen sich den User-Agent aus `SEC_UA` und damit das Kontingent der SEC (höchstens 10 Anfragen/s je Absender). Ein Durable Object (`SecGate`, Binding `SEC_GATE`, in `wrangler.toml` eingerichtet, auch im kostenlosen Tarif) begrenzt weltweit mit einem **gleitenden Fenster**: höchstens 10 Freigaben je 1.000 ms (mit 50 ms Sicherheitsabstand für den Weg von der Freigabe zum Abruf). Nur Abrufe, die nicht aus dem Cache kommen, zählen. Wer darüber liegt, wartet bis 1,5 s; danach antwortet der Worker mit **429** und `Retry-After`, und die Seite versucht es bis zu zweimal erneut.
+- **Fail-closed:** Fehlt das Binding `SEC_GATE`, ist das Durable Object nicht erreichbar oder antwortet es fehlerhaft, ruft der Worker die SEC **nicht** ab. Er antwortet mit **503**, `Retry-After` und einem Einrichtungshinweis. Kurse (Yahoo, Stooq) und Zinsen (FRED) funktionieren weiter. Eine Begrenzung je Worker-Instanz als Rückfall gibt es nicht mehr: Sie hielt die Grenze bei mehreren Instanzen nicht ein.
 - **Herkunftsprüfung:** Browser-Anfragen fremder Websites werden abgewiesen (403). Erlaubt sind die eigene Seite und lokal geöffnete Dateien (`Origin: null`, Variante B2). Andere Seiten gibt die Variable `ALLOWED_ORIGINS` frei (kommagetrennt, z. B. `https://meine-seite.example,null`; `self` = nur die eigene Seite). Skripte ohne Browser-Header lassen sich so nicht aussperren; für sie gilt die SEC-Grenze.
 
 ## Einrichtung (einmalig, ca. 5 Minuten)
@@ -59,17 +60,17 @@ Beim letzten Befehl fragt `wrangler` nach dem Wert, z. B. `EZ-Stock-Tool max@exa
 3. Secret `SEC_UA` setzen (siehe oben).
 4. `public/index.html` lokal im Browser öffnen, über ⚙ die Worker-URL eintragen. Die URL wird im Browser gespeichert.
 
-Ohne `wrangler.toml` gibt es hier kein Durable Object: Die SEC-Grenze gilt dann je Worker-Instanz statt global.
+> **Variante B2 braucht eine zentrale Begrenzung.** Ein nur im Dashboard eingefügter Worker hat kein Durable Object `SEC_GATE`. Ohne diese zentrale Begrenzung ruft der Worker keine SEC-Daten ab (503 mit Einrichtungshinweis), denn eine Grenze je Worker-Instanz hält das gemeinsame SEC-Kontingent nicht ein. Kurse und Zinsen funktionieren weiter. Abhilfe: den Worker einmal mit der `wrangler.toml` aus diesem Repository deployen (Variante A oder B). Das legt das Durable Object an, und die lokal geöffnete Seite (`Origin: null`) kann den Worker danach wie hier beschrieben nutzen.
 
 ### Variante C: ganz ohne Cloudflare (lokal)
 
 Node.js ≥ 18 reicht:
 
 ```bash
-SEC_UA="EZ-Stock-Tool deine@email.de" node tools/dev-server.mjs
+SEC_UA="EZ-Stock-Tool deine@email.de" node tools/dev-server.mjs --dev-local-gate
 ```
 
-Dann <http://localhost:8787> öffnen. Hinter einem Firmen-Proxy zusätzlich `NODE_USE_ENV_PROXY=1` setzen (Node ≥ 22.21).
+Dann <http://localhost:8787> öffnen. Lokal gibt es kein Durable Object. Der ausdrückliche Dev-Schalter `--dev-local-gate` (oder `EZ_DEV_LOCAL_GATE=1`; `npm run dev` setzt ihn) begrenzt die SEC-Abrufe dieses Prozesses mit demselben gleitenden Fenster. Ohne Schalter weist der Dev-Server SEC-Abrufe wie der produktive Worker ohne Binding mit 503 ab. Im produktiven Worker ist dieser Weg nicht erreichbar. Hinter einem Firmen-Proxy zusätzlich `NODE_USE_ENV_PROXY=1` setzen (Node ≥ 22.21).
 
 Direktlink auf eine Aktie: `…/#NVDA`.
 
@@ -109,6 +110,27 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 - **Beteiligungsholding/Mischkonzern:** Beteiligungen > 25 % der Bilanzsumme (Branche „Diversified“: > 10 %) → **keine belastbare Standardbewertung**. Eine Sum-of-the-Parts-Bewertung wäre nötig; dafür reichen die SEC-Standarddaten nicht.
 - **Finanzierungstochter:** Kundenkredite > 20 % der Bilanzsumme bei einem Nicht-Finanzwert (z. B. Ford Credit) → keine belastbare Standardbewertung, weil Industrie- und Finanzierungsgeschäft in den Konzernzahlen vermischt sind. Beta ohne Neuverschuldung mit Konzernschulden.
 - **Fehlende Aktienanzahl** (z. B. mehrere Aktiengattungen, firmeneigene Tags) → „Nicht bewertbar“.
+- **Vorsteuergewinn mit Prüfwert:** Verwendet werden nur Tags für den Vorsteuergewinn des Konzerns. `…BeforeIncomeTaxesForeign` und `…Domestic` sind laut SEC-Definition nur der Auslands- bzw. Inlandsanteil und werden nie verwendet. Prüfwert = Gewinn inkl. Minderheiten (`ProfitLoss`, sonst `NetIncomeLoss` + Minderheitenanteil) − Ergebnis aufgegebener Geschäftsbereiche + Steuern; beim Tag ohne at-equity-Ergebnis wird dieses abgezogen. Alle Teile müssen dieselbe Periode abdecken (im TTM bis zum TTM-Ende). Fehlt der Tag, gilt der Prüfwert. Weicht der gemeldete Wert um mehr als 10 % ab (Bezug: Prüfwert, mindestens 1 % des Umsatzes) oder stammt er aus einer anderen Periode, gilt ebenfalls der Prüfwert, mit Hinweis. Der Status erscheint in der Datentabelle („Prüfwert“) und im Datenstand.
+- **Zinsaufwand nach fester Quellenreihenfolge** (je Geschäftsjahr und TTM; die verwendete Stufe wird in Datentabelle, Kapitalkosten, Kennzahl „Zinsdeckung“, Datenstand und Bericht ausgewiesen):
+  1. *Gemeldet:* Jahreswert der Periode, auch aus einem anderen Zins-Tag.
+  2. *Gemeldet, zusammengesetzt:* TTM aus Jahreswert + laufendem YTD − Vorjahres-YTD, oder gemeldete Quartals-/YTD-Werte eines Tags, die den Zeitraum lückenlos abdecken.
+  3. *Geschätzt (gekennzeichnet):* a) operatives Ergebnis − Vorsteuergewinn, nur wenn plausibel: Satz auf die durchschnittlichen Finanzschulden 1–15 % und vereinbar mit den gemeldeten Quartalszinsen der Periode (mindestens 90 % ihrer Summe, höchstens 125 % ihres Jahreswerts); b) sonst der zuletzt gemeldete Zinssatz (Stufe 1/2, höchstens 3 Jahre alt) × durchschnittliche Finanzschulden.
+  4. *Annualisiert (gekennzeichnet, nie als gemeldet):* gemeldete Quartalszinsen der Periode × 4/n, z. B. „annualisiert aus 3 Quartalen (01.10.2025–27.06.2026)“.
+
+  Schätzungen kosten Konfidenz (Stufe 3: 0,5; Stufe 4: 0,75), wo der Zinsaufwand in die Bewertung eingeht (FCFF/WACC). Sind die Finanzschulden größer als 5 % des Unternehmenswerts und lässt sich kein Zinsaufwand ermitteln, ist das eine Datenlücke (Vorbehalt, Abzug 1,0); der Fremdkapitalzins ist dann rf + 1,5 %.
+- **Aktienbasis und aktienbasierte Vergütung** (Damodaran 2005, *Employee Stock Options (ESOPs) and Restricted Stock*; ASC 260): eine Aktienbasis für Wert je Aktie, Börsenwert, D/E, Reverse-DCF, Banken-Rückrechnung und Multiples. Jedes Instrument hat genau einen Erfassungsort:
+
+  | Instrument | erfasst in |
+  |---|---|
+  | ausstehende Aktien (Deckblatt) | Aktienzahl |
+  | ausübbare Optionen | Anspruch zum inneren Wert (Kurs − Ausübungspreis) |
+  | nicht ausübbare Optionen, nicht erdiente RSUs/PSUs | Anspruch zum inneren Wert bzw. Kurs × Anzahl, abzüglich des noch nicht gebuchten Aufwands (UC) |
+  | erdiente, noch nicht ausgegebene Aktien | Aktienzahl: Überschuss der unverwässerten Durchschnittszahl über die ausstehenden Aktien am Anfang und Ende der Periode (Untergrenze; ohne die ausübbaren Optionen, die bei der Zwei-Klassen-Methode dort stecken) |
+  | künftige Zuteilungen und UC bestehender Zuteilungen | SBC-Abzug im Cashflow |
+  | Wandelanleihen/-vorzugsaktien | Schulden bzw. Vorzugsaktien in der Überleitung |
+
+  *Festlegung zum UC:* Der DCF zieht die aktienbasierte Vergütung (SBC) jedes Jahr vom Cashflow ab. Der UC bestehender Zuteilungen wird in den nächsten Jahren als SBC gebucht und steckt damit in diesem Abzug. Der Anspruch nicht erdienter Zuteilungen wird deshalb um den UC gekürzt, höchstens bis 0. Ohne SBC-Abzug entfällt die Kürzung. Optionen gehen mit dem inneren Wert ein, ohne Zeitwert: eine Untergrenze, die ohne Annahmen zu Volatilität und Laufzeit auskommt.
+  *Näherung:* Fehlen Anzahl und Ausübungspreis der Optionen, die nicht erdienten RSUs oder der UC (in den Fixtures bei allen Firmen), gilt die Treasury-Stock-Methode. Die Aktienbasis ist dann Deckblattzahl + Zusatzaktien (verwässerte − unverwässerte Durchschnittszahl der jüngsten Periode, bevorzugt der gemeldete Zuwachs aus aktienbasierter Vergütung, abzüglich gemeldeter Zusatzaktien aus Wandelanleihen) + erdiente, nicht ausgegebene Aktien. Nach ASC 260 zählt der UC dort zu den fiktiven Ausübungserlösen; die Zuordnung zum SBC-Abzug bleibt also dieselbe. Die Näherung ist gekennzeichnet; ab 2 % Zusatzaktien kostet sie 0,25 Konfidenz, ein Zuwachs aus einer Vorperiode (zuletzt Verlust, Optionen nicht verwässernd) 0,5. Ist gar keine verwässerte Zahl gemeldet und die aktienbasierte Vergütung gemeldet oder ebenfalls nicht gemeldet, ist die Verwässerung unbekannt (Abzug 0,5, keine stillschweigende Null). Eine Deckblatt-Aktienzahl, die mehr als 400 Tage vor dem Bilanzstichtag liegt, gilt als veraltet; dann gilt die Bilanzzahl, sonst die verwässerte Durchschnittszahl (gekennzeichnet, z. B. Ford: Deckblattangabe zuletzt April 2011). Historische Multiples rechnen je Jahr mit der verwässerten Durchschnittszahl, dem historischen Gegenstück der Aktienbasis.
 - **Negatives Eigenkapital:** KBV/ROE-Methoden entfallen mit Begründung; Hinweis bei Risiken.
 
 ### 2. Kapitalkosten
@@ -121,7 +143,7 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
   - Branchenzuordnung: zuerst über den Ticker (Damodarans Firmenliste), dann über eine andere Aktiengattung, sonst über den SIC-Code (häufigste Branche aller US-Firmen mit gleichem 4-, 3- oder 2-stelligem SIC). Die Zuordnung wird angezeigt.
   - Ohne Branche: Regressionsbeta (5J monatlich, Blume-adjustiert), als Datenproblem markiert.
   - Regressionsbeta, Branchenbeta, verwendetes Beta und Datenstand werden immer angezeigt.
-- **WACC** mit Marktwert-Gewichten. Fremdkapitalzins = Zinsaufwand/Finanzschulden, begrenzt auf rf … rf + 4 %. Die Grenze fängt Datenrauschen ab (Zinsen und Schulden zu verschiedenen Stichtagen) und kappt nicht das Ergebnis.
+- **WACC** mit Marktwert-Gewichten (Börsenwert der Aktienbasis, siehe oben). Fremdkapitalzins = Zinsaufwand (nach der Quellenreihenfolge oben)/Finanzschulden, begrenzt auf rf … rf + 4 %. Die Grenze fängt Datenrauschen ab (Zinsen und Schulden zu verschiedenen Stichtagen) und kappt nicht das Ergebnis.
 - **Keine Kappung** der Eigenkapitalkosten oder des WACC mehr (früher 7–14 %). Außerhalb von 5–16 % erscheint ein Hinweis.
 
 ### 3. DCF mit Reifephase (Terminal-WACC)
@@ -137,7 +159,7 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
   - **At-equity-Beteiligungen** werden nur addiert, wenn ihre Ausschüttungen gemeldet sind; diese Ausschüttungen werden dann aus der Cashflow-Basis herausgerechnet. Ebenso die **Zinserträge** (nach Steuern), weil Cash und Wertpapiere addiert werden.
   - **Prüfregel je Posten:** nur USD; Stichtag ±10 Tage zum Bilanzstichtag (Pensionen als Jahreswert höchstens 380 Tage alt); ein älterer Wert ≠ 0 wird nur gemeldet, nicht übernommen; Überlappungen und bereits im Cashflow enthaltene Erträge werden ausgeschlossen. Die Tabelle „Überleitung“ nennt je Zeile Tag und Stichtag.
 - **Endwert-Anteil** am operativen Wert wird angezeigt. Er kann bei negativen Cashflows in der expliziten Phase über 100 % liegen; bei einem operativen Wert von 0 ist er nicht definiert („–“). Über 80 % erscheint ein Risiko-Hinweis.
-- **Endwert nach der Werttreiber-Formel:** Endwert = NOPAT im Jahr 11 × (1 − g/RONIC)/(rT − g). Basis ist **RONIC = rT** (Rendite auf Neuinvestitionen = Kapitalkosten): Wachstum nach Jahr 10 schafft dann keinen zusätzlichen Wert, der Endwert ist NOPAT₁₁/rT. Die NOPAT-Marge ist die aktuelle operative Marge nach Steuern (Zykliker: 10J-Median, zyklisches Wachstum: 5J-Median, unprofitabel: Zielmarge des Modells); auf Eigenkapitalebene die Gewinnmarge. Eine neue optimistische Margenregel gibt es nicht. Ohne ermittelbare Marge gilt die bisherige Formel Cashflow × (1 + g)/(r − g); deren implizite RONIC wird angezeigt.
+- **Endwert nach der Werttreiber-Formel:** Endwert = NOPAT im Jahr 11 × (1 − g/RONIC)/(rT − g). Basis ist **RONIC = rT** (Rendite auf Neuinvestitionen = Kapitalkosten): Wachstum nach Jahr 10 schafft dann keinen zusätzlichen Wert, der Endwert ist NOPAT₁₁/rT. Die NOPAT-Marge ist die aktuelle operative Marge nach Steuern (Zykliker: 10J-Median, zyklisches Wachstum: 5J-Median, unprofitabel: Zielmarge des Modells); auf Eigenkapitalebene die Gewinnmarge. Beide Margen enthalten keine Erträge der Bestände, die die Überleitung addiert: Auf Eigenkapitalebene fehlen die Zinserträge auf Cash und Wertpapiere (nach Steuern) und, wenn der at-equity-Buchwert addiert wird, das at-equity-Ergebnis (ersatzweise die Ausschüttungen). Wird das EBIT aus dem Vorsteuergewinn abgeleitet, fehlen dort die Zinserträge. Explizite Phase, Endwert und Überleitung behandeln die Bestände damit gleich. Eine neue optimistische Margenregel gibt es nicht. Ohne ermittelbare Marge gilt die bisherige Formel Cashflow × (1 + g)/(r − g); deren implizite RONIC wird angezeigt.
 
 ### 4. Sensitivität, Reverse-DCF, Reverse-WACC
 
@@ -153,8 +175,8 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 - **Strukturbruch:** Liegt der Umsatz heute beim ≥ 3-fachen (oder ≤ einem Drittel) des Medians der Vergleichsjahre oder weicht die operative Marge um mehr als 15 Prozentpunkte vom Median ab, gelten die historischen Multiples als **eingeschränkt vergleichbar**. Sie erzeugen dann kein „Widersprüchlich“ mehr und fließen nicht in die Streuungs-Konfidenz ein. Pauschale Abschläge gibt es nicht. Die Schwellen sind Offenlegungsschwellen: Ab dieser Größenordnung beschreiben die alten Multiples ein anderes Unternehmen.
 - **Hauptansicht:** nur Urteil mit Abstand zum Basiswert und Spanne, die eingepreiste Erwartung in einem Satz und der wichtigste Vorbehalt. Rangfolge der Vorbehalte: Blocker > kein Endwert > Datenlücke > knapper Abstand rT − gT > Widerspruch bzw. Strukturbruch > Endwertanteil über 80 %. Alles andere (Kursverlauf, Kennzahlen, Risiken und Chancen, Rechenweg, Historie, Datenstand) ist aufklappbar.
 - **Widersprüchlich** lautet das Urteil nur, wenn innerer Wert und vergleichbare Multiples in entgegengesetzte Richtungen zeigen.
-- **Konfidenz:** Heuristik aus 3 Punkten abzüglich fester Abzüge für Datenhinweise, Methodenstreuung, Verlustphase, unsichere Schulden- oder Wertpapierangaben, fehlenden inneren Wert, knappen Abstand rT − gT und Capex-Lücken (hoch ≥ 2,5, mittel ≥ 1,5); bei Blockern (siehe oben) immer „niedrig“. Die Abzüge stehen im Tooltip. **Die Konfidenz ist keine Trefferwahrscheinlichkeit.** Sie wurde nicht an historischen Kursverläufen geprüft; auch „hoch“ sagt nur, dass Daten und Methoden konsistent sind, nicht, dass das Urteil eintrifft.
-- **Urteil:** „Fair bewertet“ heißt, der Kurs liegt zwischen pessimistischem und optimistischem Szenario, nicht am Basiswert. „Günstig“/„Teuer“ = bis 15 % unter/über dieser Spanne, „deutlich“ = weiter entfernt. Unter dem Urteil stehen deshalb immer Abstand zum Basiswert und Spanne (z. B. „Kurs 66 % über dem Basiswert von $735, Spanne $272–$1.131“).
+- **Konfidenz:** Heuristik aus 3 Punkten abzüglich fester Abzüge für Datenhinweise, Methodenstreuung, Verlustphase, unsichere Schulden- oder Wertpapierangaben, fehlenden inneren Wert, knappen Abstand rT − gT, Capex-Lücken, geschätzten oder fehlenden Zinsaufwand und eine nur genäherte Aktienbasis (hoch ≥ 2,5, mittel ≥ 1,5); bei Blockern (siehe oben) immer „niedrig“. Die Abzüge stehen im Tooltip. **Die Konfidenz ist keine Trefferwahrscheinlichkeit.** Sie wurde nicht an historischen Kursverläufen geprüft; auch „hoch“ sagt nur, dass Daten und Methoden konsistent sind, nicht, dass das Urteil eintrifft.
+- **Urteil:** „Fair bewertet“ heißt, der Kurs liegt zwischen pessimistischem und optimistischem Szenario, nicht am Basiswert. „Günstig“/„Teuer“ = bis 15 % unter/über dieser Spanne, „deutlich“ = weiter entfernt. Unter dem Urteil stehen deshalb immer Abstand zum Basiswert und Spanne (z. B. TDG: „Kurs 13 % über dem Basiswert von $1.077, Spanne $517–$1.553“).
 - **Rückrechnung bei Banken:** dasselbe Modell wie der Wert (gerechtfertigtes KBV) rückwärts: eingepreister dauerhafter ROE = g + KBV · (r − g) bei unveränderten Eigenkapitalkosten, und die impliziten Eigenkapitalkosten bei ROE = 5-Jahres-Median (numerisch, weil g = min(3 %, r − 2 %) von r abhängt). Liegt das Markt-KBV außerhalb der Modellgrenzen 0,3–4, gibt es keine Rückrechnung („außerhalb des Modellbereichs“).
 - **Größen-Check:** nur, wenn der Reverse-DCF eine 10-Jahres-Umsatz-CAGR liefert (gleiche Messgröße und Laufzeit). Er ist eine Faustregel (> 10 % p.a. bei > 50 Mrd. $ Umsatz), im Tool nicht mit Basisraten belegt.
 
@@ -238,7 +260,8 @@ Die Tests laufen ohne Netz:
 
 - `tests/engine.test.mjs` prüft die Rechen-Engine aus `public/index.html` (`<script id="engine">`) mit dem eingebetteten Damodaran-Snapshot gegen echte, gekürzte SEC- und Yahoo-Daten von 15 Unternehmen in `tests/fixtures/` (NVDA, KO, HLNE, TDG, BRK-B, INTU, DECK, F, JPM, O, INTC, PLTR, AAPL, XOM, MCD). Die Prüfungen gelten der ökonomischen Eignung (Typ, Methoden, Doppelzählungen, fehlende Daten, Rundreisen, Schutzregel), nicht Kurszielen.
 - `tests/damodaran.test.mjs` prüft Parser und Validierung der Damodaran-Dateien mit synthetischen Tabellen.
-- `tests/worker.test.mjs` prüft SEC-Grenze (Token-Bucket, 429/Retry-After, Durable Object), Herkunftsprüfung und Host-Allowlist des Workers ohne Netzwerk.
+- `tests/worker.test.mjs` prüft die SEC-Grenze ohne Netzwerk: gleitendes Fenster (30 gleichzeitige Anfragen nach Ruhephase und Dauerlast: nie mehr als 10 je 1.000 ms), 429/Retry-After, Fail-closed (fehlendes Binding, DO-Fehler, fehlerhafte Antwort → 503 ohne SEC-Abruf), den Dev-Weg, Herkunftsprüfung (auch `Origin: null`) und Host-Allowlist.
+- `tests/audit-regression.test.mjs` überführt die Nachweistests des Audits (Stand f05f7af) in Regressionstests mit umgekehrter Aussage (F1, F1b, F2, F3, F4, T1, T2) und prüft die Rundreisen Reverse-DCF, Reverse-WACC und Banken-Rückrechnung für alle DCF-Firmen auf 0,1 %.
 
 Werkzeuge:
 
@@ -248,7 +271,7 @@ node tools/report.mjs                           # Bewertungsübersicht aller Fix
 node tools/report.mjs --html alt.html           # dieselbe Übersicht mit einem älteren Stand der Engine
 ```
 
-`docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
+`docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
 
 ```
 public/index.html            Die komplette App (UI + Engine + Damodaran-Snapshot), eine Datei
