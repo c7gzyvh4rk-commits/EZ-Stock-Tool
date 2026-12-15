@@ -46,7 +46,9 @@ export function parseBetas(rows) {
     if (IND_FIELDS.some((k, i) => i > 0 && !OPTIONAL.has(k) && !isNum(rec[i]))) { errors.push(`Branche „${name}“: nicht-numerische Werte`); continue; }
     industries.push(rec);
   }
-  return { asOf, marginalTax: isNum(marginalTax) ? marginalTax : 0.25, industries, errors };
+  // Grenzsteuersatz nur aus der Datei; fehlt die Zeile, bleibt er leer (Warnung in validateBetas). Der Rechenkern nutzt dann
+  // seinen ausgewiesenen Rückfall (25 %) und kennzeichnet ihn als solchen, statt einen stillen Ersatzwert als Damodaran-Wert zu führen.
+  return { asOf, marginalTax: isNum(marginalTax) ? marginalTax : null, industries, errors };
 }
 
 // ---------------------------------------------------------------- Implizite ERP (ERPbymonth.xlsx)
@@ -114,6 +116,7 @@ export function buildMapping(rows, industryNames) {
 export function validateBetas(b, prev) {
   const errors = [...(b.errors || [])], warnings = [];
   if (!b.industries) return { errors, warnings };
+  if (!isNum(b.marginalTax)) warnings.push("Grenzsteuersatz („If marginal tax rate…“) nicht gefunden – das Tool nutzt den Rückfall 25 % und weist ihn aus");
   if (b.industries.length < 80) errors.push(`nur ${b.industries.length} Branchen (erwartet ≥ 80)`);
   const names = new Set(b.industries.map((r) => r[0]));
   for (const n of REQUIRED_INDUSTRIES) if (!names.has(n)) errors.push(`Pflichtzeile „${n}“ fehlt`);

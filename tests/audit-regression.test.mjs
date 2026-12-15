@@ -29,10 +29,13 @@ const dcfFirms = TICKERS.filter((t) => { const a = R[t].val.assumptions; return 
 
 // Barwert des primären DCF mit den Annahmen der Analyse (dasselbe Modell wie vorwärts)
 function pvOf(r, g0, disc) {
-  const a = r.val.assumptions;
+  // Seit Audit 2B (M1/M2): NOPAT-Pfad aus den veröffentlichten Annahmen (Umsatzbasis, Margenpfad, Steuersatz effektiv →
+  // Grenzsteuersatz, Reinvestition heute → g/RONIC); Endwert mit RONIC = Terminal-Satz. Ohne Marge: bisherige Rechnung.
+  const a = r.val.assumptions, P = a.path;
+  if (P) return E.dcfNopat({ rev0: P.rev0, om0: P.om0, omT: P.omT, ramp: P.ramp, tax0: P.tax0, taxT: P.taxT, rm0: P.rm0, gT: a.gT, g0 }, disc).pv;
   return a.m0 !== undefined
-    ? E.dcfRevenue(r.ttm.revenue, g0, a.gT, a.m0, a.mT, disc, a.ramp, 10, { tv: { nopatM: a.tv.margin, ronic: "rT" } }).pv
-    : E.dcfFcf(a.cfNorm, g0, a.gT, disc, 10, { tv: { nopat0: a.normRev * a.tv.margin, ronic: "rT" } }).pv;
+    ? E.dcfRevenue(r.ttm.revenue, g0, a.gT, a.m0, a.mT, disc, a.ramp, 10).pv
+    : E.dcfFcf(a.cfNorm, g0, a.gT, disc, 10).pv;
 }
 
 // ======================================================================= Konsistenz: Rundreisen (Regel 5)
@@ -103,9 +106,9 @@ test("F1 (umgekehrt): TDG – Zinsaufwand gemeldet als Nettozinsaufwand (Stufe 2
   // gekennzeichnet (Untergrenze des Brutto-Zinsaufwands), aber gemeldet: kein Abzug für eine Schätzung
   assert.ok(r.dataIssues.some((x) => /^Zinsaufwand im TTM gemeldet als Nettozinsaufwand .*Untergrenze/.test(x)));
   assert.ok(!r.confParts.some(([k]) => /Zins/.test(k)));
-  // Wirkung (Audit-Orientierung: „Teuer“ -> „Fair bewertet“, Basiswert > +45 %)
+  // Wirkung (Audit-Orientierung: „Teuer“ -> „Fair bewertet“, Basiswert > +45 %). Band seit Audit 2B (M1/M2/M6): 2A 1.075 $ -> 992 $
   assert.equal(r.val.verdict.label, "Fair bewertet");
-  assert.ok(r.val.intrinsic.mid > 1000 && r.val.intrinsic.mid < 1200, String(r.val.intrinsic.mid));
+  assert.ok(r.val.intrinsic.mid > 930 && r.val.intrinsic.mid < 1050, String(r.val.intrinsic.mid));
   // Stufe je Geschäftsjahr ausgewiesen: alle Jahre netto gemeldet
   assert.ok(r.years.every((y) => y.interestSrc && y.interestSrc.stage === 2 && y.interestSrc.kind === "net"));
   // ohne Zinsergebnis: Schätzung nach Stufe 3 (operatives Ergebnis − Vorsteuergewinn), gekennzeichnet, mit Abzug
@@ -227,7 +230,8 @@ test("T2: Schulden > 5 % des Unternehmenswerts und kein Zinsaufwand -> Datenlüc
 
 // ======================================================================= F2/T2: Vorsteuergewinn
 test("F2 (umgekehrt): kein …BeforeIncomeTaxesForeign mehr; DECK und MCD mit Prüfwert Gewinn + Steuern", () => {
-  for (const [t, want, lo, hi] of [["DECK", 0.228, 160, 172], ["MCD", 0.213, 185, 197]]) {
+  // Bänder seit Audit 2B (M1/M2/M6): DECK 166 -> 151 $, MCD 191 -> 178 $ (siehe docs/vergleich-2026-12-korrektur-2b.md)
+  for (const [t, want, lo, hi] of [["DECK", 0.228, 145, 158], ["MCD", 0.213, 172, 184]]) {
     const r = R[t], T = r.ttm;
     assert.ok(!r.tagsUsed.pretax.includes("IncomeLossFromContinuingOperationsBeforeIncomeTaxesForeign"), t);
     assert.equal(T.pretaxSrc.status, "derived", t);
@@ -289,12 +293,18 @@ test("T2: Prüfwert synthetisch – Minderheiten, aufgegebene Geschäftsbereiche
 });
 
 // ======================================================================= F3: Zinserträge im EK-Endwert
-test("F3 (umgekehrt): PLTR – Endwert-Gewinnmarge ohne Zinserträge auf das addierte Cash (50,3 % -> 46,3 %)", () => {
+test("F3 (umgekehrt): PLTR – Endwert-Marge ohne Zinserträge auf das addierte Cash (seit 2B auf Vorsteuerbasis mit Grenzsteuersatz)", () => {
   const r = R.PLTR, a = r.val.assumptions, T = r.ttm;
   assert.equal(a.useFcff, false);
-  assert.ok(near(a.tv.margin, (T.netIncome - T.intIncAT - T.eqIncUsed) / T.revenue, 1e-12));
-  assert.ok(near(a.tv.margin, 0.463, 0.002), String(a.tv.margin));
-  assert.ok(a.tv.margin < T.netMargin);
+  // Gewinnmarge (2A): ohne Zinserträge nach Steuern, 50,3 % -> 46,3 %
+  assert.ok(near(T.netMarginTv, (T.netIncome - T.intIncAT - T.eqIncUsed) / T.revenue, 1e-12));
+  assert.ok(near(T.netMarginTv, 0.463, 0.002), String(T.netMarginTv));
+  // Endwert seit Audit 2B (M1): (Vorsteuergewinn − Zinserträge) × (1 − tM) / Umsatz; die Zinserträge fehlen auch hier
+  assert.equal(T.intIncStatus, "ok");
+  assert.ok(near(T.pretaxMarginTv, (T.pretax - T.intInc) / T.revenue, 1e-12));
+  assert.ok(T.pretaxMarginTv < T.pretax / T.revenue);
+  assert.ok(near(a.path.om0, T.pretaxMarginTv, 1e-12), "Startmarge = Vorsteuer-Marge ohne Zinserträge");
+  assert.ok(near(a.tv.margin, a.path.omT * (1 - a.tM), 1e-12));
   // explizite Phase, Endwert und Überleitung behandeln das Cash gleich: Zinserträge raus, Bestand in der Brücke
   assert.ok(near(T.fcfAdjOp, T.fcfAdj - T.intIncAT, 1));
   assert.ok(a.bridgeItems.find((x) => x.key === "cash").status === "applied");

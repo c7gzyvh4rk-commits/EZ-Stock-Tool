@@ -5,6 +5,10 @@
 //   node tools/report.mjs --json out.json      -> zusätzlich Rohwerte als JSON
 //   node tools/report.mjs --sources            -> zusätzlich Zinsquelle, Vorsteuergewinn und Aktienbasis je Firma
 //                                                 (ältere Stände ohne diese Angaben zeigen „–“)
+//   node tools/report.mjs --dcf                -> zusätzlich DCF-Pfad: Steuersatz effektiv → Grenzsteuersatz, Margen,
+//                                                 Reinvestition heute → g/RONIC, Übergang Jahr 10 → Endwert (ab Audit 2B)
+//
+// „Stichtag“ ist der Bewertungsstichtag (TTM-Ende): Barwerte gelten zu diesem Datum, der Kurs stammt vom „Kurs vom“-Datum.
 //
 // Alle Läufe nutzen dieselben Fixtures, Kurse, Bewertungsstichtage und denselben risikofreien Zins
 // (tests/fixtures/DGS10.csv), damit sich Unterschiede allein aus der Methodik ergeben.
@@ -57,14 +61,18 @@ for (const t of TICKERS) {
     pretax: r.ttm.pretax, pretaxStatus: r.pretaxSource ? r.pretaxSource.status : "–",
     shares: r.shares, sharesBasic: r.sharesBasic ?? r.shares, shareKind: r.shareBasis ? `${r.shareBasis.kind} (${r.shareBasis.basicKind}${r.shareBasis.stale ? `, Deckblatt veraltet ${r.shareBasis.stale.date}` : ""})` : `basic (${r.sharesDate ? "dei " + r.sharesDate : "dei"})`,
     shareClaim: r.shareBasis ? r.shareBasis.claim : 0, confParts: (r.confParts || []).map(([k, p]) => `${k} ${p}`).join("; "),
+    // Bewertungsstichtag (TTM-Ende) und Kursdatum (Audit 2B, M8); ältere Stände ohne valDate: Datum aus TTM und Kurszeit
+    valDate: r.ttm.end, priceDate: a.valDate ? a.valDate.priceDate : (r.priceTime ? new Date(r.priceTime).toISOString().slice(0, 10) : null),
+    tM: a.tM, tvMargin: a.tv ? a.tv.margin : NaN, path: a.path ? { kind: a.path.kind, om0: a.path.om0, omT: a.path.omT, omMed5: a.path.omMed5, tax0: a.path.tax0, taxT: a.path.taxT,
+      nm0: a.path.nm0, cfm0: a.path.cfm0, rr0: a.path.rr0, rrT: a.path.rrT, nmT: a.path.nmT, jumpTV: a.path.jumpTV, lambda: a.path.lambda } : null,
   });
 }
 
 const md = [
-  `| Ticker | Typ | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepr. CAGR (Banken: ROE) | impl. r | TV-Anteil |`,
-  `|---|---|---|---|---|---|---|---|---|---|---|---|---|`,
-  ...rows.map((x) => x.error ? `| ${x.t} | Fehler: ${x.error} |||||||||||| ` :
-    `| ${x.t} | ${x.type} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedKind === "pb" ? "ROE " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
+  `| Ticker | Typ | Stichtag | Kurs vom | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepr. CAGR (Banken: ROE) | impl. r | TV-Anteil |`,
+  `|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`,
+  ...rows.map((x) => x.error ? `| ${x.t} | Fehler: ${x.error} |||||||||||||| ` :
+    `| ${x.t} | ${x.type} | ${x.valDate || "–"} | ${x.priceDate || "–"} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedKind === "pb" ? "ROE " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
 ].join("\n");
 console.log(md);
 if (args.includes("--sources")) {
@@ -72,6 +80,14 @@ if (args.includes("--sources")) {
   console.log("\n| Ticker | Zinsaufwand TTM (Mio. $) | Stufe | Zinsquelle | Vorsteuergewinn TTM (Mio. $) | Vorsteuer-Status | Aktienbasis (Mio.) | davon ausstehend (Mio.) | Basis-Art (Quelle der ausstehenden Aktien) |");
   console.log("|---|---|---|---|---|---|---|---|---|");
   for (const x of rows) if (!x.error) console.log(`| ${x.t} | ${num(x.interest / 1e6)} | ${x.interestStage ?? "–"} | ${x.interestText} | ${num(x.pretax / 1e6)} | ${x.pretaxStatus} | ${mio(x.shares)} | ${mio(x.sharesBasic)} | ${x.shareKind} |`);
+}
+if (args.includes("--dcf")) {
+  console.log("\n| Ticker | Pfad | Marge heute → Ziel (5J-Median, λ) | Steuer effektiv → Grenzsteuersatz | NOPAT-Marge heute → Endwert | Cashflow-Marge heute | Reinvestition heute → g/RONIC | Sprung Jahr 10 → Endwert |");
+  console.log("|---|---|---|---|---|---|---|---|");
+  for (const x of rows) if (!x.error && x.path) {
+    const P = x.path;
+    console.log(`| ${x.t} | ${P.kind === "level" ? "Niveau" : "Marge"} | ${pct(P.om0)} → ${pct(P.omT)}${P.kind === "margin" ? ` (${pct(P.omMed5)}, ${num(P.lambda, 2)})` : ""} | ${pct(P.tax0)} → ${pct(P.taxT, 0)} | ${pct(P.nm0)} → ${pct(P.nmT)} | ${pct(P.cfm0)} | ${pct(P.rr0, 0)} → ${pct(P.rrT, 0)} | ${pct(P.jumpTV, 2)} |`);
+  }
 }
 if (args.includes("--methods")) for (const x of rows) if (!x.error) console.log(`\n${x.t}: ${x.methods}`);
 const jp = opt("--json");

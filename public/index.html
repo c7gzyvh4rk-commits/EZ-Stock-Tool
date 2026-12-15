@@ -207,6 +207,7 @@ footer { color: var(--text-secondary); font-size: 12.5px; margin: 20px 0 30px; }
       <label>Beta in der Reifephase:
         <select id="setTermMode"><option value="market">Markt (Standard)</option><option value="industry">langfristiges Branchenbeta</option></select></label>
       <label>Markt-Beta: <input id="setTermBeta" class="num" inputmode="decimal" placeholder="1,0"></label>
+      <label title="Anteil, um den die Zielmarge von Wachstumsunternehmen von der aktuellen Marge zum 5-Jahres-Median rückt (0 = aktuelle Marge bleibt, 1 = voller Median), im Hoch und im Tief gleich">Margen-Normalisierung λ (0–1): <input id="setMargRev" class="num" inputmode="decimal" placeholder="0,5"></label>
       <button id="saveSettings" type="button">Übernehmen</button>
     </div>
   </div>
@@ -1049,6 +1050,10 @@ const Engine = (() => {
     // So behandeln explizite Phase (Cashflow ohne intIncAT/eqDist), Endwert und Überleitung die Bestände gleich.
     r.eqIncUsed = r.eqMethodAdd ? (isNum(r.eqMethodInc) ? r.eqMethodInc : r.eqDistUsed) : 0;
     r.netMarginTv = isNum(r.netIncome) && r.revenue > 0 ? (r.netIncome - r.intIncAT - r.eqIncUsed) / r.revenue : NaN;
+    // Eigenkapitalebene vor Steuern (Audit 2B, M1): (Vorsteuergewinn − Zinserträge − at-equity-Ergebnis, soweit der Buchwert
+    // addiert wird und der Vorsteuer-Tag es enthält) / Umsatz. Der Steuersatz wird erst im DCF angesetzt (Pfad effektiv → Grenzsteuersatz).
+    const eqInPretax = r.eqMethodAdd && !(r.src && r.src.pretax && r.src.pretax.tag === PRETAX_EXCL_EQM) ? r.eqIncUsed : 0;
+    r.pretaxMarginTv = isNum(r.pretax) && r.revenue > 0 ? (r.pretax - (r.intIncStatus === "ok" ? r.intInc : 0) - eqInPretax) / r.revenue : NaN;
     // EBIT aus dem Vorsteuergewinn abgeleitet (kein operatives Ergebnis gemeldet): enthält die Zinserträge -> herausrechnen
     r.opMarginTv = isNum(r.ebit) && r.revenue > 0 ? (r.ebit - (!isNum(r.opIncome) && r.intIncStatus === "ok" ? r.intInc : 0)) / r.revenue : NaN;
     r.fcfMargin = div(r.fcfAdj, r.revenue);
@@ -1351,6 +1356,48 @@ const Engine = (() => {
     const tv = opts.tv ? { nopatNext: rev * (1 + gT) * opts.tv.nopatM, ronic: opts.tv.ronic } : null;
     return { ...pvFlows(flows, disc, gT, true, tv), cagr: prod ** (1 / N) - 1, cfEnd: flows[N - 1], revEnd: rev };
   }
+  // Übergang der Reifephase: Jahre 1..F mit a, danach linear auf b in Jahr N (F = 5 bei N = 10, wie der Zinspfad rateAt)
+  function fadeAt(t, N, a, b) {
+    const F = Math.min(5, N - 1);
+    return t <= F ? a : a + (b - a) * (t - F) / (N - F);
+  }
+  // Marge nach Steuern; Verluste ohne Steuergutschrift
+  const afterTax = (m, tx) => (m > 0 ? m * (1 - tx) : m);
+  // NOPAT-Pfad (Audit 2B, M1/M2): expliziter Cashflow = NOPAT − Reinvestition, Endwert mit derselben NOPAT-Definition.
+  //   Umsatz_t  = rev0 × ∏(1 + g_s), g linear von g0 auf gPath (growthPath)
+  //   Marge_t   = om0 → omT linear in den ersten ramp Jahren; FCFF-Ebene: EBIT-Marge, Eigenkapitalebene: Vorsteuer-Marge,
+  //               jeweils ohne Erträge der in der Überleitung addierten Bestände
+  //   Steuer_t  = tax0 (effektiver Satz) in den Jahren 1–5, linear auf taxT (Grenzsteuersatz) in den Jahren 6–10; Endwert taxT
+  //   NOPAT_t   = Umsatz_t × Marge_t × (1 − Steuer_t)
+  //   Reinv_t   = Umsatz_t × rm_t: rm0 (heutige Reinvestition je Umsatz-Dollar) in den Jahren 1–5, linear auf
+  //               NOPAT-Marge_N × gPath/RONIC in den Jahren 6–10 (Reinvestitionsquote im stabilen Wachstum = g/RONIC)
+  //   CF_t      = NOPAT_t − Reinv_t
+  //   Endwert   = NOPAT_{N+1} × (1 − gT/RONIC)/(rT − gT) mit NOPAT_{N+1} = Umsatz_N × (1 + gT) × Marge_N × (1 − taxT)
+  // Der Pfad zielt auf RONIC = rT (Kapitalkosten der Reifephase). Mit gPath = gT und RONIC = rT gilt CF_N × (1 + gT) =
+  // Endwert-Cashflow: kein Sprung zwischen Jahr 10 und Endwert.
+  // o: { gT, gPath, ronic } für die Sensitivität. o.gT und o.ronic ändern nur den Endwert (Pfad fest), o.gPath den Pfad;
+  // ronic "legacy" = bisherige Formel CF_N × (1 + g)/(r − g) auf demselben Pfad.
+  function dcfNopat(p, disc, N = 10, o = {}) {
+    const gT = isNum(o.gT) ? o.gT : p.gT;
+    const gPath = isNum(o.gPath) ? o.gPath : isNum(p.gPath) ? p.gPath : p.gT;
+    const ronicPath = termRate(disc);
+    const ramp = p.ramp > 0 ? p.ramp : 1;
+    const omAt = (t) => p.om0 + (p.omT - p.om0) * Math.min(t / ramp, 1);
+    const nmT = afterTax(omAt(N), p.taxT);
+    const rrT = ronicPath > gPath ? gPath / ronicPath : 1;
+    const rmT = nmT > 0 ? nmT * rrT : 0;
+    let rev = p.rev0, prod = 1;
+    const path = [];
+    const flows = growthPath(p.g0, gPath, N).map((g, i) => {
+      const t = i + 1;
+      rev *= 1 + g; prod *= 1 + g;
+      const om = omAt(t), tax = fadeAt(t, N, p.tax0, p.taxT), nm = afterTax(om, tax), rm = fadeAt(t, N, p.rm0, rmT);
+      path.push({ t, g, rev, om, tax, nm, rm, nopat: rev * nm, reinv: rev * rm, rr: nm > 0 ? rm / nm : NaN, cf: rev * (nm - rm) });
+      return rev * (nm - rm);
+    });
+    const tv = o.ronic === "legacy" ? null : { nopatNext: rev * (1 + gT) * nmT, ronic: o.ronic !== undefined ? o.ronic : "rT" };
+    return { ...pvFlows(flows, disc, gT, true, tv), cagr: prod ** (1 / N) - 1, cfEnd: flows[N - 1], revEnd: rev, flows, path, nmT, rrT, rmT };
+  }
   function solve(fn, target, lo = -0.5, hi = 1.5) {
     let flo = fn(lo) - target, fhi = fn(hi) - target;
     if (!isNum(flo) || !isNum(fhi) || flo * fhi > 0) return NaN;
@@ -1394,6 +1441,11 @@ const Engine = (() => {
 
   // Kapitalkosten: Bottom-up-Beta (Damodaran), implizite ERP, WACC, Reife-WACC
   const G_TERMINAL = 0.025;
+  // Margen-Normalisierung (Audit 2B, M6): Anteil λ, um den die Zielmarge von der aktuellen Marge zum 5J-Median rückt – im Hoch und
+  // im Tief gleich. 0,5 ist der bisher für zyklisches Wachstum im Hoch verwendete Wert, keine geschätzte Basisrate (siehe README).
+  const MARGIN_REVERSION = 0.5;
+  // Zielmarge = aktuelle Marge + λ × (5J-Median − aktuelle Marge): gleicher Abstand über oder unter dem Median, gleiche Korrektur
+  const targetMargin = (m0, med, lambda) => (isNum(med) ? m0 + lambda * (med - m0) : m0);
   // Grenzen des gerechtfertigten KBV (Banken): gelten für den Wert und die Rückrechnung gleichermaßen
   const PB_LIMITS = [0.3, 4];
   function costOfCapital(ctx, mcap) {
@@ -1406,7 +1458,12 @@ const Engine = (() => {
     let erp = 0.05, erpSrc = "default", erpAsOf = null;
     if (isNum(settings.erp) && settings.erp > 0 && settings.erp < 0.2) { erp = settings.erp; erpSrc = "manual"; }
     else if (damo && damo.erp && isNum(damo.erp.value)) { erp = damo.erp.value; erpSrc = "damodaran"; erpAsOf = damo.erp.asOf; }
-    const tM = damo && damo.betas && isNum(damo.betas.marginalTax) ? damo.betas.marginalTax : 0.25;
+    // Grenzsteuersatz: Damodarans Vorgabe in betas.xls („If marginal tax rate, enter the marginal tax rate to use“, US: 25 %).
+    // Rückfall 25 % (21 % Bund + Bundesstaaten) nur ohne Damodaran-Daten. Gilt für Neuverschuldung des Betas, Reife-WACC,
+    // Pensionsdefizit und – seit Audit 2B (M1) – für den Steuersatz im Endwert.
+    const tMDamo = !!(damo && damo.betas && isNum(damo.betas.marginalTax));
+    const tM = tMDamo ? damo.betas.marginalTax : 0.25;
+    const tMSrc = tMDamo ? { kind: "damodaran", asOf: damo.betas.asOf || null } : { kind: "fallback", asOf: null };
     // Finanzschulden ohne Leasing: Mieten stecken unter US-GAAP bereits im operativen Cashflow (sonst Doppelzählung).
     const captive = !!cls.captiveFinance;
     const useFcff = !fin && !reit && !ttm.debtProxy && !captive;
@@ -1458,11 +1515,12 @@ const Engine = (() => {
     if (r < 0.05 || r > 0.16) warn.push({ sev: 1, code: "range", text: `Diskontsatz ${fmtP(r)} liegt außerhalb des üblichen Bereichs von 5–16 % – Annahmen prüfen (keine Kappung).` });
     if (erpSrc === "damodaran" && isNum(damo.erp.tbond) && Math.abs(rf - damo.erp.tbond) > 0.0075)
       warn.push({ sev: 1, code: "rfErp", text: `Risikofreier Zins ${fmtP(rf)} weicht um mehr als 0,75 Prozentpunkte vom T-Bond-Satz ${fmtP(damo.erp.tbond)} ab, mit dem Damodaran die ERP zum ${damo.erp.asOf} berechnet hat.` });
-    return { rf, erp, erpSrc, erpAsOf, tM, betaReg, betaRegRaw, beta, betaKind, industry: ind, de, D, re, rd, wD, t, wacc, useFcff, r, rT, term, disc, fade, gT, warn, captive };
+    return { rf, erp, erpSrc, erpAsOf, tM, tMSrc, betaReg, betaRegRaw, beta, betaKind, industry: ind, de, D, re, rd, wD, t, wacc, useFcff, r, rT, term, disc, fade, gT, warn, captive };
   }
 
   function valuation(ctx) {
     const { years, ttm, cls, price, shares } = ctx;
+    const settings = ctx.settings || {};
     const type = cls.type;
     // Aktienbasis (F4): Wert aller Stammaktien-Ansprüche = Kurs × Aktienbasis + einzeln erfasste Optionen/RSUs (sonst 0,
     // dann enthält die Aktienbasis die Zusatzaktien nach TSM). Wert je Aktie = (Eigenkapitalwert − Anspruch) / Aktienbasis.
@@ -1545,57 +1603,98 @@ const Engine = (() => {
     const assumptions = {
       ...cc, beta: cc.beta, ERP: cc.erp, cfLabel, gBase, scen, normRev, epsNorm, ebitNorm, fcfNorm, cfNorm, bridge,
     };
+    // Bewertungsstichtag (Audit 2B, M8): Barwerte gelten zum TTM-Ende. Jahr 1 umfasst die 12 Monate danach, sein Cashflow wird
+    // nachschüssig ein volles Jahr abgezinst (Endwert am Ende von Jahr 10); Cash, Schulden und Ansprüche der Überleitung stammen
+    // vom Bilanzstichtag. Der Wert wird nicht auf das Kursdatum fortgeschrieben: Die zwischenzeitlichen Mittelzu- und -abflüsse
+    // (Cashflow, Dividenden, Rückkäufe) sind erst mit der nächsten Einreichung bekannt. Der Abstand wird ausgewiesen.
+    const priceDate = ctx.priceDate || null;
+    assumptions.valDate = { date: ttm.end || null, balanceDate: ttm.balanceDate || null, priceDate,
+      stubYears: priceDate && ttm.end ? days(ttm.end, priceDate) / 365.25 : NaN, convention: "endOfYear" };
     const discTxt = isNum(disc) ? `Diskontsatz ${fmtP(r)}${useFcff ? " (WACC)" : " (EK-Kosten)"}` : `Diskontsatz ${fmtP(r)} → ${fmtP(rT)} (Jahre 6–10, Reifephase)`;
     const claimsTxt = claims.total ? `, ${claims.total > 0 ? "abzüglich" : "zuzüglich"} weiterer Posten ${fmtM(Math.abs(claims.total))} (Überleitung)` : "";
     const bridgeTxt = (useFcff ? `abzüglich Nettoverschuldung ${fmtM(netDebt)}` : `zuzüglich Cash & Wertpapiere ${fmtM(nz(ttm.cashAll))}`) + claimsTxt;
 
-    // --- Endwert: Werttreiber-Formel NOPAT_{N+1} × (1 − gT/RONIC) / (rT − gT), Basis RONIC = rT (Endwert = NOPAT_{N+1}/rT).
-    // Die NOPAT-Marge folgt der bisherigen Definition (keine neue Margenregel): Marge nach Steuern im TTM, bei Zyklikern
-    // die schon genutzten Median-Margen; Unprofitable nutzen die bestehende Zielmarge mT. Auf Eigenkapitalebene
-    // (Cashflow nach Zinsen, EK-Kosten) gelten entsprechend Gewinnmarge und Rendite auf neues Eigenkapital.
-    // F3: Margen ohne Erträge der in der Überleitung addierten Bestände (netMarginTv, opMarginTv; siehe derive)
-    const tx = isNum(ttm.taxRate) ? ttm.taxRate : 0.21;
-    const mTv = (k, ys) => median(ys.map((y) => y[k]));
-    const tvMarginStd = useFcff
-      ? (cyc ? mTv("opMarginTv", cycG ? last5 : last10) : (isNum(ttm.opMarginTv) ? ttm.opMarginTv : mTv("opMarginTv", last5))) * (1 - tx)
-      : (cyc ? mTv("netMarginTv", cycG ? last5 : last10) : (isNum(ttm.netMarginTv) ? ttm.netMarginTv : mTv("netMarginTv", last5)));
+    // --- DCF-Modell (Audit 2B): expliziter Cashflow = NOPAT − Reinvestition (M2), Grenzsteuersatz im Endwert mit Übergang in den
+    // Jahren 6–10 (M1), symmetrische Margen-Normalisierung (M6). Rechenweg: dcfNopat.
+    // NOPAT-Definition in expliziter Phase und Endwert gleich: EBIT-Marge × (1 − Steuersatz), auf Eigenkapitalebene (Cashflow nach
+    // Zinsen, EK-Kosten) Vorsteuer-Marge × (1 − Steuersatz); jeweils ohne Erträge der in der Überleitung addierten Bestände (F3).
+    // EBIT statt EBITA: Akquisitionen zählen nicht als Reinvestition (FCF = operativer Cashflow − Capex). Die Abschreibungen auf
+    // erworbene Immaterielle bleiben deshalb im NOPAT; ihr Zurückaddieren im heutigen Cashflow läuft mit der Reinvestition in den
+    // Jahren 6–10 aus. Steuersatz: effektiver TTM-Satz in den Jahren 1–5, linear auf den Grenzsteuersatz cc.tM in den Jahren 6–10.
+    const tM = cc.tM;
+    const tax0 = isNum(ttm.taxRate) ? ttm.taxRate : 0.21;
+    const omK = useFcff ? "opMarginTv" : "pretaxMarginTv";
+    const omLabel = useFcff ? "EBIT-Marge" : "Vorsteuer-Marge";
     const tvLabel = useFcff ? "NOPAT" : "Gewinn", tvMLabel = useFcff ? "NOPAT-Marge" : "Gewinnmarge";
-    // o: { gT, gPath, ronic } – Abweichungen für die Sensitivität; ronic "legacy" = bisherige Formel CF_N × (1 + g)/(r − g)
-    const tvSpec = (key, v, o) => (o.ronic === "legacy" || !isNum(v) ? null : { [key]: v, ronic: o.ronic !== undefined ? o.ronic : "rT" });
+    const lambda = isNum(settings.marginReversion) && settings.marginReversion >= 0 && settings.marginReversion <= 1 ? settings.marginReversion : MARGIN_REVERSION;
+    const medK = (k, ys) => median(ys.map((y) => y[k]));
+    // Rückfall ohne ermittelbare Marge: bisherige Rechnung (Cashflow-Pfad, Endwert CF_N × (1 + g)/(r − g)); o wie bei der Sensitivität
     const gOf = (o) => (isNum(o.gT) ? o.gT : gT), pathOf = (o) => (isNum(o.gPath) ? o.gPath : gT);
 
     // --- primäres DCF: raw(g, Margen-/Niveau-Faktor, Abzinsung, Optionen) -> Barwert-Objekt
-    let primary = null;
+    let primary = null, pathSpec = null;
     // Ohne Capex kein freier Cashflow: TTM und alle Vorjahre unbekannt -> kein DCF (statt Capex = 0)
     const capexUnknown = ttm.capexStatus === "unknown" && years.every((y) => y.capexStatus === "unknown");
     const capexTxt = "Kein DCF: Die Investitionsausgaben (Capex) sind in den SEC-Standarddaten nicht ermittelbar. Ohne sie lässt sich kein freier Cashflow berechnen; sie werden nicht als 0 angenommen.";
-    let tvMargin = NaN;
-    const tvNote = () => (isNum(tvMargin)
-      ? `; Endwert: ${tvMLabel} ${fmtP(tvMargin)}, Rendite auf Neuinvestitionen = Kapitalkosten (${fmtP(rT)}) – Wachstum nach Jahr 10 ohne Mehrwert`
-      : `; Endwert nach bisheriger Formel (${tvMLabel} nicht ermittelbar)`);
+    const taxTxt = `Steuersatz ${fmtP(tax0)} (effektiv, TTM) → ${fmtP(tM, 0)} (Grenzsteuersatz${cc.tMSrc.kind === "damodaran" ? ", Damodaran" : ", Rückfall ohne Damodaran-Daten"})`;
+    const pathNote = (nm0, cfm0) => {
+      const rr0 = nm0 > 0 ? (nm0 - cfm0) / nm0 : NaN, rrT = rT > gT ? gT / rT : NaN;
+      return `; Reinvestition heute ${isNum(rr0) ? fmtP(rr0, 0) + " des " + tvLabel + "s" : "–"} (Cashflow-Marge ${fmtP(cfm0)}, ${tvMLabel} ${fmtP(nm0)}); `
+        + `Jahre 6–10: ${taxTxt}, Reinvestition → g/RONIC = ${fmtP(rrT, 0)}; Endwert mit RONIC = Kapitalkosten (${fmtP(rT)})`;
+    };
     if (["quality", "value", "cyclical"].includes(type) && cfNorm > 0) {
-      tvMargin = tvMarginStd;
-      // Das Niveau-Szenario (mF) skaliert Cashflow und NOPAT gleichermaßen
-      primary = { key: "dcf", raw: (g, mF, d = disc, o = {}) => dcfFcf(cfNorm * mF, g, gOf(o), d, 10, { gPath: pathOf(o), tv: tvSpec("nopat0", normRev * tvMargin * mF, o) }),
-        name: `DCF (${cyc ? "normalisierter " : ""}${cfLabel})`, note: `Start-Cashflow ${fmtM(cfNorm)}, Wachstum ${fmtP(gBase)} → ${fmtP(gT)}, ${discTxt}, ${bridgeTxt}${tvNote()}` };
+      // Niveau-Typen: Marge konstant (Qualität/Wert: TTM, sonst 5J-Median; Zykliker: 10J-Median); die Reinvestition je Umsatz-Dollar
+      // ergibt sich aus dem normalisierten Start-Cashflow. Jahre 1–5 sind damit identisch mit dem bisherigen Cashflow-Pfad.
+      const omN = cyc ? medK(omK, last10) : (isNum(ttm[omK]) ? ttm[omK] : medK(omK, last5));
+      const name = `DCF (${cyc ? "normalisierter " : ""}${cfLabel})`;
+      if (isNum(omN) && normRev > 0) {
+        const nm0 = afterTax(omN, tax0), cfm0 = cfNorm / normRev;
+        pathSpec = { kind: "level", rev0: normRev, om0: omN, omT: omN, ramp: 1, tax0, taxT: tM, rm0: nm0 - cfm0, gT, nm0, cfm0, omMed5: NaN };
+        // Das Niveau-Szenario (mF) skaliert Umsatzbasis, NOPAT und Reinvestition gleichermaßen
+        primary = { key: "dcf", raw: (g, mF, d = disc, o = {}) => dcfNopat({ ...pathSpec, rev0: normRev * mF, g0: g }, d, 10, o), name,
+          note: `Start-Cashflow ${fmtM(cfNorm)}, Wachstum ${fmtP(gBase)} → ${fmtP(gT)}, ${omLabel} ${fmtP(omN)}${cyc ? " (10J-Median)" : ""}, ${discTxt}, ${bridgeTxt}${pathNote(nm0, cfm0)}` };
+      } else {
+        primary = { key: "dcf", raw: (g, mF, d = disc, o = {}) => dcfFcf(cfNorm * mF, g, gOf(o), d, 10, { gPath: pathOf(o) }), name,
+          note: `Start-Cashflow ${fmtM(cfNorm)}, Wachstum ${fmtP(gBase)} → ${fmtP(gT)}, ${discTxt}, ${bridgeTxt}; Endwert nach bisheriger Formel (${omLabel} nicht ermittelbar)` };
+      }
     }
-    // Startmarge: TTM; fehlt sie, der Median der bekannten letzten 5 Jahre – nie stillschweigend 0
+    // Startmarge des Cashflows: TTM; fehlt sie, der Median der bekannten letzten 5 Jahre – nie stillschweigend 0
     const knownM = last5.map((y) => y[cfMK]).filter(isNum);
     const m0 = isNum(ttm[cfMK]) ? ttm[cfMK] : knownM.length ? median(knownM) : NaN;
     if (["growth", "cyclical_growth", "unprofitable"].includes(type) && ttm.revenue > 0 && isNum(m0)) {
       if (!isNum(ttm[cfMK])) assumptions.m0Note = `Startmarge aus dem Median der bekannten Jahre (${fmtP(m0)}), da der TTM-Wert fehlt`;
-      let mT;
-      if (type === "cyclical_growth") mT = isNum(medCfM5) ? mean([medCfM5, Math.max(m0, medCfM5)]) : m0;
-      else if (type === "growth") mT = Math.max(m0, isNum(medCfM5) ? medCfM5 : m0);
-      else mT = clamp(isNum(ttm.grossMargin) ? ttm.grossMargin * 0.3 : 0.1, 0.05, 0.25);
-      if (type === "cyclical_growth") assumptions.normNote = "Zielmarge = Mittel aus aktueller und 5J-Median-Marge (Zyklus-Normalisierung)";
       const ramp = type === "unprofitable" ? 7 : 5;
-      Object.assign(assumptions, { m0, mT, ramp });
-      // Unprofitable: Zielmarge mT dient als NOPAT-Marge (damit nicht höher als bisher)
-      tvMargin = type === "unprofitable" ? mT : tvMarginStd;
-      primary = { key: "dcfRev", raw: (g, mF, d = disc, o = {}) => dcfRevenue(ttm.revenue, g, gOf(o), m0, mT * mF, d, ramp, 10, { gPath: pathOf(o), tv: tvSpec("nopatM", tvMargin * mF, o) }),
-        name: `DCF (Umsatzpfad × ${useFcff ? "FCFF-Marge" : "FCF-Marge nach Zinsen und SBC"})`,
-        note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, Marge ${fmtP(m0)} → ${fmtP(mT)}, ${discTxt}, ${bridgeTxt}${assumptions.m0Note ? "; " + assumptions.m0Note : ""}${tvNote()}` };
+      const om0 = isNum(ttm[omK]) ? ttm[omK] : medK(omK, last5);
+      const omMed5 = medK(omK, last5);
+      const name = `DCF (Umsatzpfad × ${omLabel}, ${useFcff ? "FCFF" : "Cashflow nach Zinsen"} = ${tvLabel} − Reinvestition)`;
+      if (isNum(om0)) {
+        // Zielmarge (M6): symmetrische Normalisierung om0 + λ × (5J-Median − om0), λ einstellbar (Standard 0,5) – gilt im Hoch und
+        // im Tief gleich. Unprofitable: bestehende Zielmarge nach Steuern (30 % der Bruttomarge, 5–25 %), mit tM vor Steuern gerechnet.
+        let omT;
+        if (type === "unprofitable") {
+          const mTu = clamp(isNum(ttm.grossMargin) ? ttm.grossMargin * 0.3 : 0.1, 0.05, 0.25);
+          omT = mTu / (1 - tM);
+          assumptions.normNote = `Zielmarge nach Steuern ${fmtP(mTu)} (30 % der Bruttomarge, begrenzt auf 5–25 %)`;
+        } else {
+          omT = targetMargin(om0, omMed5, lambda);
+          assumptions.normNote = isNum(omMed5)
+            ? `Zielmarge = aktuelle ${omLabel} ${fmtP(om0)} + ${nf(2).format(lambda)} × (5J-Median ${fmtP(omMed5)} − aktuelle Marge), im Hoch und im Tief gleich (Mean Reversion)`
+            : `Zielmarge = aktuelle ${omLabel} (kein 5J-Median ermittelbar)`;
+        }
+        const nm0 = afterTax(om0, tax0);
+        pathSpec = { kind: "margin", rev0: ttm.revenue, om0, omT, ramp, tax0, taxT: tM, rm0: nm0 - m0, gT, nm0, cfm0: m0, omMed5 };
+        Object.assign(assumptions, { m0, mT: omT, ramp, omMed5, lambda });
+        primary = { key: "dcfRev", raw: (g, mF, d = disc, o = {}) => dcfNopat({ ...pathSpec, omT: omT * mF, g0: g }, d, 10, o), name,
+          note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, ${omLabel} ${fmtP(om0)} → ${fmtP(omT)} (Jahre 1–${ramp}), ${discTxt}, ${bridgeTxt}${assumptions.m0Note ? "; " + assumptions.m0Note : ""}${pathNote(nm0, m0)}` };
+      } else {
+        // Rückfall ohne operative Marge: bisheriger Cashflow-Margen-Pfad, Zielmarge mit derselben symmetrischen Regel
+        const mT = type === "unprofitable" ? clamp(isNum(ttm.grossMargin) ? ttm.grossMargin * 0.3 : 0.1, 0.05, 0.25)
+          : targetMargin(m0, medCfM5, lambda);
+        Object.assign(assumptions, { m0, mT, ramp, lambda });
+        primary = { key: "dcfRev", raw: (g, mF, d = disc, o = {}) => dcfRevenue(ttm.revenue, g, gOf(o), m0, mT * mF, d, ramp, 10, { gPath: pathOf(o) }),
+          name: `DCF (Umsatzpfad × ${useFcff ? "FCFF-Marge" : "FCF-Marge nach Zinsen und SBC"})`,
+          note: `Umsatzwachstum ${fmtP(gBase)} → ${fmtP(gT)}, Marge ${fmtP(m0)} → ${fmtP(mT)}, ${discTxt}, ${bridgeTxt}${assumptions.m0Note ? "; " + assumptions.m0Note : ""}; Endwert nach bisheriger Formel (${omLabel} nicht ermittelbar)` };
+      }
     }
     if (!primary && capexUnknown && ["quality", "value", "cyclical", "growth", "cyclical_growth", "unprofitable"].includes(type)) assumptions.dcfInvalid = capexTxt;
     let primaryDcf = null; // (Szenario, Abzinsung) -> Wert je Aktie
@@ -1607,14 +1706,20 @@ const Engine = (() => {
       if (base.noTV) assumptions.dcfInvalid = cc.warn.find((w) => w.code === "noTV").text;
       else add({ key: primary.key, name: primary.name, low: primaryDcf(scen.bear), mid: primaryDcf(scen.base), high: primaryDcf(scen.bull), note: primary.note });
     }
-    // Endwert-Annahmen; dazu die Rendite auf Neuinvestitionen, die die bisherige Formel implizit unterstellte
-    // (g = RONIC × Reinvestitionsquote, Reinvestition = 1 − Cashflow/NOPAT).
+    // Endwert-Annahmen und Pfad (Basisszenario) für Anzeige und Tests. assumptions.ronic: heutige Reinvestitionsquote
+    // (1 − Cashflow-Marge/NOPAT-Marge) und die Rendite auf Neuinvestitionen, die die bisherige Formel daraus abgeleitet hätte.
     if (primary && !assumptions.dcfInvalid) {
-      const fcffM = primary.key === "dcfRev" ? assumptions.mT : div(cfNorm, normRev);
-      assumptions.tv = { mode: isNum(tvMargin) ? "valueDriver" : "legacy", margin: tvMargin, label: tvLabel, mLabel: tvMLabel, ronic: rT, nopatNext: assumptions.dcfBase.nopatNext };
-      if (isNum(tvMargin) && tvMargin > 0 && isNum(fcffM)) {
-        const reinv = 1 - fcffM / tvMargin;
-        assumptions.ronic = { nopatM: tvMargin, fcffM, reinv, ronic: reinv > 0 ? gT / reinv : Infinity, label: tvLabel };
+      const b = assumptions.dcfBase;
+      const tvMargin = pathSpec ? b.nmT : NaN;
+      assumptions.tv = { mode: pathSpec ? "valueDriver" : "legacy", margin: tvMargin, label: tvLabel, mLabel: tvMLabel, omLabel, ronic: rT, nopatNext: b.nopatNext,
+        omT: pathSpec ? pathSpec.omT : NaN, taxT: tM, taxSrc: cc.tMSrc };
+      if (pathSpec) {
+        const rr0 = pathSpec.nm0 > 0 ? pathSpec.rm0 / pathSpec.nm0 : NaN;
+        const last = b.path[b.path.length - 1], prev = b.path[b.path.length - 2];
+        assumptions.path = { ...pathSpec, omLabel, lambda, rr0, nmT: b.nmT, rrT: b.rrT, rmT: b.rmT, years: b.path,
+          // Übergang Jahr 10 -> Endwert: Abweichung des Endwert-Cashflows von CF_10 × (1 + gT); Änderung der Reinvestitionsquote im letzten Schritt
+          jumpTV: last.cf > 0 ? b.cfT / (last.cf * (1 + gT)) - 1 : NaN, drrLast: last.rr - prev.rr };
+        if (pathSpec.nm0 > 0) assumptions.ronic = { nopatM: pathSpec.nm0, fcffM: pathSpec.cfm0, reinv: rr0, ronic: rr0 > 0 ? gT / rr0 : Infinity, label: tvLabel };
       }
     }
     // --- Überleitung vom operativen Barwert (Basisszenario) zum Wert je Stammaktie: jede Zeile mit Tag und Stichtag.
@@ -1817,15 +1922,20 @@ const Engine = (() => {
       const g = solve((g0) => primary.raw(g0, 1).pv, target);
       if (isNum(g)) {
         implied = primary.key === "dcfRev"
-          ? { g0: g, kind: "rev", base0: ttm.revenue, margin: assumptions.mT, basis: `Umsatz (Marge → ${fmtP(assumptions.mT)})` }
+          ? { g0: g, kind: "rev", base0: ttm.revenue, margin: assumptions.mT,
+            basis: pathSpec ? `Umsatz (${omLabel} → ${fmtP(assumptions.mT)}, Cashflow = ${tvLabel} − Reinvestition)` : `Umsatz (Marge → ${fmtP(assumptions.mT)})` }
           : { g0: g, kind: "cf", base0: cfNorm, basis: (cyc ? "normalisierter " : "") + cfLabel };
+        // Cashflow in Jahr 10 aus demselben Modell (Reinvestition und Steuersatz der Reifephase eingerechnet)
+        implied.run = primary.raw(g, 1);
       } else implied = { unsolved: true, target, basis: primary.name };
     }
     if (implied && !implied.unsolved && implied.kind !== "pb") {
       implied.cagr = pathCagr(implied.g0);
       implied.endVal = implied.base0 * (1 + implied.cagr) ** 10;
       implied.mult = (1 + implied.cagr) ** 10;
-      if (implied.kind === "rev") implied.cfEnd = implied.endVal * implied.margin;
+      if (implied.kind === "rev") implied.cfEnd = implied.run ? implied.run.cfEnd : implied.endVal * implied.margin;
+      else if (implied.run) { implied.endVal = implied.run.cfEnd; implied.mult = implied.endVal / implied.base0; }
+      delete implied.run;
       implied.histRev5 = st.g5; implied.histRev3 = st.g3; implied.histRev10 = g10;
       if (!implied.refType) Object.assign(implied, { ref: pathCagr(gBase), refG0: gBase, refType: "model", refLabel: "DCF-Basisszenario" });
       // Größen-Check: nur bei eingepreister 10J-Umsatz-CAGR (gleiche Messgröße und Laufzeit wie die Faustregel).
@@ -2407,7 +2517,8 @@ const Engine = (() => {
     if (shares > 0 && isNum(price) && price > 0 && scaleBase > 0 && price * shares < 0.001 * scaleBase)
       blockers.push(`Die Aktienanzahl (${nf(0).format(shares)}) ist unplausibel: Kurs × Aktien ergibt ${fmtM(price * shares)} Marktkapitalisierung bei ${fmtM(scaleBase)} ${nz(ttm.revenue) >= nz(ttm.assets) ? "Umsatz" : "Bilanzsumme"} – vermutlich falsch skalierte SEC-Daten.`);
     if (cls.captiveFinance) blockers.push(`Finanzierungstochter (Kundenfinanzierung ${fmtP(cls.captiveFinance.share, 0)} der Bilanzsumme): Industrie- und Finanzierungsgeschäft müssten getrennt bewertet werden; die Konzernzahlen vermischen beides.`);
-    const ctx = { years, ttm, cls, price, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
+    const priceDate = prices && isNum(prices.priceTime) ? new Date(prices.priceTime).toISOString().slice(0, 10) : null;
+    const ctx = { years, ttm, cls, price, priceDate, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
     const val = valuation(ctx);
     ctx.val = val;
     const mets = metrics(ctx);
@@ -2546,7 +2657,7 @@ const Engine = (() => {
   }
 
   return {
-    analyze, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, solve, parseYahoo, parseStooq, parseFred,
+    analyze, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, fadeAt, targetMargin, MARGIN_REVERSION, solve, parseYahoo, parseStooq, parseFred,
     pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf, interestSourceText, shareBasisOf, shareInstruments, SHARE_KIND_TEXT, checkPretax, interestChain, tsmIncrement,
     marketStats, ttmOf, flowSeries, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
@@ -2597,6 +2708,7 @@ const Engine = (() => {
     $("#setErp").value = isNum(st.erp) ? nf(2).format(st.erp * 100) : "";
     $("#setTermMode").value = st.terminalBeta === "industry" ? "industry" : "market";
     $("#setTermBeta").value = isNum(st.terminalBetaValue) ? nf(2).format(st.terminalBetaValue) : "";
+    $("#setMargRev").value = isNum(st.marginReversion) ? nf(2).format(st.marginReversion) : "";
   }
   fillSettings();
   $("#saveSettings").onclick = () => {
@@ -2606,6 +2718,8 @@ const Engine = (() => {
     st.terminalBeta = $("#setTermMode").value;
     const b = parseNum($("#setTermBeta").value);
     if (isNum(b) && b > 0 && b < 3) st.terminalBetaValue = b;
+    const lm = parseNum($("#setMargRev").value);
+    if (isNum(lm) && lm >= 0 && lm <= 1) st.marginReversion = lm;
     localStorage.setItem("ez-settings", JSON.stringify(st));
     fillSettings();
     $("#settingsBox").classList.add("hidden");
@@ -2948,8 +3062,8 @@ const Engine = (() => {
     const typeNote = {
       quality: "Bewertet über ein DCF auf den Cashflow nach SBC (vor Zinsen, mit WACC) sowie eigene historische Multiples.",
       value: "Bewertet über ein DCF auf geglätteten Cashflow nach SBC (vor Zinsen, mit WACC) und eigene historische Multiples.",
-      growth: "Bewertet über ein Umsatz-DCF mit auslaufendem Wachstum und historische Multiples.",
-      cyclical_growth: "Wachstum mit Zyklik: Umsatz-DCF mit normalisierter Zielmarge statt Spitzenmarge.",
+      growth: "Bewertet über ein Umsatz-DCF mit auslaufendem Wachstum (Cashflow = NOPAT − Reinvestition, Zielmarge zur Hälfte Richtung 5J-Median) und historische Multiples.",
+      cyclical_growth: "Wachstum mit Zyklik: Umsatz-DCF mit normalisierter Zielmarge (zur Hälfte Richtung 5J-Median, im Hoch und im Tief gleich) statt Spitzenmarge.",
       cyclical: "Bewertet auf Basis normalisierter (Durchschnitts-)Margen und -Gewinne, nicht der aktuellen Zyklusphase.",
       financial: "Bewertet über Buchwert, Eigenkapitalrendite und historisches KBV/KGV.",
       reit: "Bewertet über FFO, Dividendenrendite und Dividendendiskontierung.",
@@ -2970,7 +3084,7 @@ const Engine = (() => {
     // C) ewiges Wachstum × Endwert-Annahme und Zerlegung Jahre 1–10 / Endwert
     const C = sens && sens.tv;
     const isBaseG = (g) => Math.abs(g - v.assumptions.gT) < 1e-12;
-    const sensC = C && C.rows.length ? `<div class="small muted" style="margin-top:8px">C) Ewiges Wachstum × Endwert-Annahme (Basisszenario). Die ersten drei Spalten lassen den Wachstumspfad der Jahre 1–10 unverändert (er endet bei ${fmtP(v.assumptions.gT)}); „Pfadende = g“ lässt ihn bei g enden.</div>
+    const sensC = C && C.rows.length ? `<div class="small muted" style="margin-top:8px">C) Ewiges Wachstum × Endwert-Annahme (Basisszenario). Die ersten drei Spalten lassen den Pfad der Jahre 1–10 unverändert (Wachstum endet bei ${fmtP(v.assumptions.gT)}, Reinvestition bei ${fmtP(v.assumptions.gT)}/RONIC); „Pfadende = g“ lässt Wachstum und Reinvestition bei g bzw. g/RONIC enden.</div>
       <div class="tscroll"><table><thead><tr><th>Ewiges Wachstum g</th><th>RONIC = Kapitalkosten (Basis)</th><th>RONIC = hist. ${esc(C.histLabel)} (5J${isNum(C.histR) ? ": " + fmtP(C.histR, 0) : ""})</th><th>bisherige Formel CF × (1 + g)/(r − g)</th><th>Pfadende = g</th></tr></thead><tbody>
         ${C.rows.map((x) => `<tr><td>${fmtP(x.gT)}${isBaseG(x.gT) ? " (verwendet)" : ""}${x.tight ? " ⚠" : ""}</td>${cell(x.base.v, isBaseG(x.gT) ? "hl" : "")}${x.hist ? cell(x.hist.v, x.hist.ronicLow ? "na" : "") : "<td>–</td>"}${cell(x.legacy.v, x.tight ? "tight" : "")}${cell(x.path.v)}</tr>`).join("")}
       </tbody></table></div>
@@ -2978,14 +3092,14 @@ const Engine = (() => {
       <div class="tscroll"><table><thead><tr><th>Ewiges Wachstum g</th><th>Jahre 1–10 (Pfad fest)</th><th>Endwert (Pfad fest)</th><th>Jahre 1–10 (Pfadende = g)</th><th>Endwert (Pfadende = g)</th></tr></thead><tbody>
         ${C.rows.map((x) => `<tr><td>${fmtP(x.gT)}</td><td>${fmtUsd(x.base.ex)}</td><td>${fmtUsd(x.base.tv)}</td><td>${fmtUsd(x.path.ex)}</td><td>${fmtUsd(x.path.tv)}</td></tr>`).join("")}
       </tbody></table></div>
-      <p class="small muted">RONIC = Rendite auf Neuinvestitionen nach Jahr 10. Bei RONIC = Kapitalkosten schafft weiteres Wachstum keinen Mehrwert: Der Endwert ist ${esc(C.tvLabel)}<sub>11</sub> / r<sub>T</sub> und hängt kaum von g ab. Höhere Werte für g wirken dann vor allem über den Pfad der Jahre 1–10. Die bisherige Formel leitet die Reinvestition aus dem Cashflow ab und unterstellt damit implizit eine andere Rendite auf Neuinvestitionen (siehe Kapitalkosten &amp; Annahmen). Die Brücke zum Wert je Aktie ist in allen Spalten dieselbe.</p>` : "";
+      <p class="small muted">RONIC = Rendite auf Neuinvestitionen nach Jahr 10. Bei RONIC = Kapitalkosten schafft weiteres Wachstum keinen Mehrwert: Der Endwert ist ${esc(C.tvLabel)}<sub>11</sub> / r<sub>T</sub> und hängt kaum von g ab. Auch im Pfad kostet mehr Wachstum mehr Reinvestition (Pfadende = g). Die bisherige Formel schreibt den Cashflow von Jahr 10 fort: Beim verwendeten g stimmt sie mit der Basis überein, weil die Reinvestition dort schon g/RONIC beträgt; bei anderem g hält sie die Reinvestition fest und unterstellt damit eine andere Rendite auf Neuinvestitionen. Die Brücke zum Wert je Aktie ist in allen Spalten dieselbe.</p>` : "";
     const sensTable = sens ? `<h3 style="margin-top:14px">Sensitivität innerer Wert (je Aktie)</h3>
       <div class="small muted">A) Kapitalkosten × Szenario${isNum(v.assumptions.disc) ? "" : " (Verschiebung gilt für den Satz der Jahre 1–5 und den Reife-Satz gleichermaßen)"}</div>
       <div class="tscroll"><table><thead><tr><th>Diskontsatz${isNum(v.assumptions.disc) ? "" : " (→ Reife)"}</th><th>Bär (${fmtP(sens.gs[0])})</th><th>Basis (${fmtP(sens.gs[1])})</th><th>Bulle (${fmtP(sens.gs[2])})</th></tr></thead><tbody>
         ${sens.rows.map((row) => `<tr><td>${fmtP(row.r)}${isNum(v.assumptions.disc) ? "" : " → " + fmtP(row.rT)}${row.d === 0 ? " (verwendet)" : ""}${row.noTV ? " – kein Endwert" : row.tight ? " ⚠" : ""}</td>${row.vals.map((x, i) => cell(x, row.d === 0 && i === 1 ? "hl" : row.noTV ? "na" : row.tight ? "tight" : "")).join("")}</tr>`).join("")}
         ${sens.noFade ? `<tr><td>${fmtP(sens.noFade.r)} konstant (ohne Reifephase)${sens.noFade.tight ? " ⚠" : ""}</td>${sens.noFade.vals.map((x) => cell(x, sens.noFade.tight ? "tight" : "")).join("")}</tr>` : ""}
         </tbody></table></div>
-      <div class="small muted" style="margin-top:8px">B) ${sens.gridKind === "margin" ? "Ziel-Cashflow-Marge" : "Cashflow-Niveau"} × Startwachstum (beim verwendeten Diskontsatz)</div>
+      <div class="small muted" style="margin-top:8px">B) ${sens.gridKind === "margin" ? (v.assumptions.path ? "Ziel-" + esc(v.assumptions.tv.omLabel) + " (auch im Endwert)" : "Ziel-Cashflow-Marge") : "Cashflow-Niveau"} × Startwachstum (beim verwendeten Diskontsatz)</div>
       <div class="tscroll"><table><thead><tr><th>${sens.gridKind === "margin" ? "Zielmarge" : "Start-Cashflow"}</th>${sens.gs.map((g) => `<th>Start ${fmtP(g)}</th>`).join("")}</tr></thead><tbody>
         ${sens.grid.map((row) => `<tr><td>${sens.gridKind === "margin" ? fmtP(sens.mT * row.mF) : fmtM(sens.base0 * row.mF)} (${nf(0).format(row.mF * 100)} %)</td>${row.vals.map((x, i) => cell(x, row.mF === 1 && i === 1 ? "hl" : "")).join("")}</tr>`).join("")}
       </tbody></table></div>
@@ -3002,14 +3116,23 @@ const Engine = (() => {
       regression: "Regressionsbeta (keine Branchenzuordnung)",
       default: "Standardwert 1",
     }[A.betaKind];
-    // Endwert: Werttreiber-Formel mit RONIC = rT; dazu, was die bisherige Formel implizit unterstellte
-    const ron = A.ronic, TV = A.tv;
-    const legTxt = !ron ? "" : ron.reinv <= 0
-      ? ` Die bisherige Formel (Cashflow × (1 + g)/(r − g)) hätte ${fmtP(A.gT)} ewiges Wachstum ohne Nettoinvestitionen angesetzt – der Cashflow im Endwert (${fmtP(ron.fcffM)} vom Umsatz) ist mindestens so hoch wie der ${ron.label} (${fmtP(ron.nopatM)}) –, also eine unbegrenzt hohe Rendite auf Neuinvestitionen unterstellt.`
-      : ` Die bisherige Formel (Cashflow × (1 + g)/(r − g)) unterstellte bei ${fmtP(ron.reinv, 0)} Reinvestition des ${ron.label}s implizit eine Rendite auf Neuinvestitionen von ${fmtP(ron.ronic, 0)}${ron.ronic < A.rT ? " – unter den Kapitalkosten: Wachstum hätte dort Wert vernichtet" : ron.ronic > 0.5 ? " – sehr hoch; das setzt dauerhafte Wettbewerbsvorteile voraus" : ""}.`;
-    const ronTxt = !TV ? "" : TV.mode === "valueDriver"
-      ? `Endwert = ${TV.label} im Jahr 11 × (1 − g/RONIC)/(r<sub>T</sub> − g) mit RONIC = Kapitalkosten ${fmtP(A.rT)}: Nach Jahr 10 wird so viel reinvestiert (${fmtP(A.gT / A.rT, 0)} des ${TV.label}s), dass ${fmtP(A.gT)} Wachstum entstehen, ohne zusätzlichen Wert zu schaffen. ${TV.mLabel} ${fmtP(TV.margin)} (${res.cls.type === "unprofitable" ? "Zielmarge des Modells" : res.cls.type === "cyclical" ? "10J-Median der operativen Marge nach Steuern" : res.cls.type === "cyclical_growth" ? "5J-Median der Marge" : "aktuelle Marge"}).${esc(legTxt)} Alternativen in Sensitivität C.`
-      : `Endwert nach bisheriger Formel (Cashflow × (1 + g)/(r − g)), da keine ${TV.mLabel} ermittelbar ist.${esc(legTxt)}`;
+    // Endwert und Pfad (Audit 2B): Cashflow = NOPAT − Reinvestition, Steuersatz effektiv → Grenzsteuersatz, Endwert mit RONIC = rT
+    const TV = A.tv, P = A.path;
+    const dmy = (d) => (d ? esc(d.split("-").reverse().join(".")) : "–");
+    const tMTxt = A.tMSrc && A.tMSrc.kind === "damodaran"
+      ? `Grenzsteuersatz ${fmtP(A.tM, 0)} (Damodaran, betas.xls${A.tMSrc.asOf ? ", Stand " + dmy(A.tMSrc.asOf) : ""})`
+      : `Grenzsteuersatz ${fmtP(A.tM, 0)} (Rückfall ohne Damodaran-Daten: 21 % Bund + Bundesstaaten)`;
+    const ronTxt = !TV ? "" : TV.mode === "valueDriver" && P
+      ? `Cashflow = ${TV.label} − Reinvestition, ${TV.label} = Umsatz × ${esc(TV.omLabel)} × (1 − Steuersatz). `
+        + `Heute: ${esc(TV.omLabel)} ${fmtP(P.om0)}, ${TV.mLabel} ${fmtP(P.nm0)}, Cashflow-Marge ${fmtP(P.cfm0)}, also Reinvestition ${isNum(P.rr0) ? fmtP(P.rr0, 0) + " des " + TV.label + "s" : "–"}`
+        + `${P.rr0 < 0 ? " (Cashflow über dem " + TV.label + ", z. B. durch Abschreibungen über den Investitionen, Vorauszahlungen von Kunden oder Steuereffekte; das läuft aus)" : ""}. `
+        + `${P.kind === "margin" ? `Die ${esc(TV.omLabel)} gleitet in den Jahren 1–${P.ramp} auf ${fmtP(P.omT)}${A.normNote ? " (" + esc(A.normNote) + ")" : ""}. ` : ""}`
+        + `In den Jahren 6–10 gleiten der Steuersatz von ${fmtP(P.tax0)} (effektiv, TTM) auf den ${tMTxt} und die Reinvestition auf g/RONIC = ${fmtP(P.rrT, 0)} des ${TV.label}s. `
+        + `Endwert = ${TV.label} im Jahr 11 × (1 − g/RONIC)/(r<sub>T</sub> − g) mit RONIC = Kapitalkosten ${fmtP(A.rT)} und ${TV.mLabel} ${fmtP(TV.margin)} (${esc(TV.omLabel)} ${fmtP(TV.omT)} × (1 − ${fmtP(A.tM, 0)})): `
+        + `Wachstum nach Jahr 10 schafft keinen zusätzlichen Wert. Weil die Reinvestition in Jahr 10 schon g/RONIC beträgt, ist der Endwert-Cashflow genau Cashflow<sub>10</sub> × (1 + g) – kein Sprung. Alternativen in Sensitivität C.`
+      : `Endwert nach bisheriger Formel (Cashflow × (1 + g)/(r − g)), da keine ${TV ? esc(TV.omLabel) : "Marge"} ermittelbar ist.`;
+    const VD = A.valDate || {};
+    const stubTxt = isNum(VD.stubYears) ? ` (${nf(1).format(VD.stubYears * 12)} Monate später)` : "";
     const ccRows = [
       ["Risikofreier Zins (10J)", `${fmtP(res.rf, 2)}${res.rfFound ? " (FRED)" : " (Standardwert)"}`],
       ["Marktrisikoprämie (ERP)", `${fmtP(A.erp, 2)} – ${erpTxt}`],
@@ -3022,6 +3145,8 @@ const Engine = (() => {
       res.cls.type === "financial" && isNum(A.roe5)
         ? ["Ewiges Wachstum (KBV-Modell)", `${fmtP(Math.min(0.03, A.r - 0.02))} = min(3 %, Eigenkapitalkosten − 2 Pp.)`]
         : ["Ewiges Wachstum / Endwert", `${fmtP(A.gT)}${isNum(A.tvShare) ? `; Endwert = ${fmtP(A.tvShare, 0)} des operativen Werts` : ""}${A.tv && A.tv.mode === "valueDriver" ? "; Rendite auf Neuinvestitionen = Kapitalkosten" : ""}`],
+      ...(P ? [["Steuersatz im DCF", `Jahre 1–5: ${fmtP(P.tax0)} (effektiv, TTM); Jahre 6–10 linear auf ${fmtP(P.taxT, 0)}; Endwert: ${tMTxt}`]] : []),
+      ...(A.dcfBase ? [["Bewertungsstichtag", `TTM-Ende ${dmy(VD.date)} (Bilanz ${dmy(VD.balanceDate)}); Kurs vom ${dmy(VD.priceDate)}${stubTxt}. Abzinsung nachschüssig: Der Cashflow von Jahr 1 fällt 12 Monate nach dem Stichtag an. Der Wert wird nicht auf das Kursdatum fortgeschrieben, weil Mittelzu- und -abflüsse seit dem Stichtag (Cashflow, Dividenden, Rückkäufe) erst mit der nächsten Einreichung bekannt sind.`]] : []),
     ];
     const ccNotes = [
       ...A.warn.map((w) => `${w.sev >= 2 ? "⚠ " : ""}${esc(w.text)}`),
@@ -3204,7 +3329,7 @@ const Engine = (() => {
     ${sec("data", "Datenstand &amp; Vorbehalte", `${cav.length ? `<h3 style="margin-top:0">Vorbehalte (nach Rangfolge)</h3><ol class="small">${cav.map((c) => `<li><b>${esc(c.label)}:</b> ${esc(c.text)}</li>`).join("")}</ol>` : ""}
       <p class="small"><b>Konfidenz ${esc(res.confidence)}:</b> ${esc(confTip)}</p>
       <div class="small muted">
-      <b>Datenstand &amp; Qualität:</b> Kurs ${esc(res.priceSource || "–")}; Aktienbasis ${res.shares > 0 ? nf(0).format(res.shares / 1e6) + " Mio." : "nicht ermittelbar"} (${res.shares > 0 ? esc(shareBasisLine(res)) : "Stand " + esc(res.sharesDate || "–")}); Zinsaufwand TTM ${esc(res.interestSource.text)}; Vorsteuergewinn TTM ${esc({ reported: "gemeldet", derived: "Prüfwert (Tag fehlt)", check: "Prüfwert (gemeldeter Wert abweichend)", unchecked: "gemeldet, nicht prüfbar", missing: "nicht ermittelbar" }[res.pretaxSource && res.pretaxSource.status] || "–")}; Bilanz ${esc(res.ttm.balanceDate || "–")}.
+      <b>Datenstand &amp; Qualität:</b> Kurs ${esc(res.priceSource || "–")}; Aktienbasis ${res.shares > 0 ? nf(0).format(res.shares / 1e6) + " Mio." : "nicht ermittelbar"} (${res.shares > 0 ? esc(shareBasisLine(res)) : "Stand " + esc(res.sharesDate || "–")}); Zinsaufwand TTM ${esc(res.interestSource.text)}; Vorsteuergewinn TTM ${esc({ reported: "gemeldet", derived: "Prüfwert (Tag fehlt)", check: "Prüfwert (gemeldeter Wert abweichend)", unchecked: "gemeldet, nicht prüfbar", missing: "nicht ermittelbar" }[res.pretaxSource && res.pretaxSource.status] || "–")}; Bilanz ${esc(res.ttm.balanceDate || "–")}; Bewertungsstichtag (TTM-Ende) ${esc(res.ttm.end || "–")}${v.assumptions.valDate && v.assumptions.valDate.priceDate ? `, Kurs vom ${esc(v.assumptions.valDate.priceDate)}` : ""}.
       ${res.dataIssues.length ? "Einschränkungen: " + esc(res.dataIssues.join("; ")) + "." : "Keine bekannten Datenlücken."}
       ${res.damo ? `Damodaran-Snapshot: Branchen-Betas Stand ${esc(res.damo.betas ? res.damo.betas.asOf : "–")} (<a href="${esc(res.damo.betas && res.damo.betas.source)}" target="_blank" rel="noopener">betas.xls</a>, abgerufen ${esc(res.damo.betas ? res.damo.betas.fetched : "–")}), ERP Stand ${esc(res.damo.erp ? res.damo.erp.asOf : "–")} (<a href="${esc(res.damo.erp && res.damo.erp.source)}" target="_blank" rel="noopener">ERPbymonth.xlsx</a>, abgerufen ${esc(res.damo.erp ? res.damo.erp.fetched : "–")}), Branchenzuordnung <a href="${esc(res.damo.map && res.damo.map.source)}" target="_blank" rel="noopener">indname.xlsx</a>.${[...((res.damo.erp && res.damo.erp.warnings) || []), ...((res.damo.betas && res.damo.betas.warnings) || [])].length ? " Auffälligkeiten beim Import: " + esc([...((res.damo.erp && res.damo.erp.warnings) || []), ...((res.damo.betas && res.damo.betas.warnings) || [])].join("; ")) + "." : ""}` : ""}
       Alle Werte aus den XBRL-Daten der SEC-Pflichtberichte (10-K/10-Q), automatisch zusammengeführt. Sondereffekte (Abschreibungen, Steuereffekte, Verkäufe von Geschäftsbereichen) werden nicht bereinigt.

@@ -239,31 +239,32 @@ test("Endwert: gPath getrennt von gT; ohne Optionen identisch mit der bisherigen
   assert.ok(near(rv.pvTV, rv.revEnd * 1.025 * 0.25 / 0.085 / df, 1e-9));
 });
 
-test("Endwert in der Bewertung: RONIC = rT, NOPAT-Marge nach bisheriger Definition, INTU ≈ 472 $", () => {
+test("Endwert in der Bewertung: RONIC = rT, NOPAT-Marge mit Grenzsteuersatz (Audit 2B, M1), INTU ≈ 395 $", () => {
+  // INTU: 2A 474 $ -> 2B 395 $ (Reinvestition läuft von −55 % auf g/RONIC, Zielmarge symmetrisch normalisiert; siehe docs)
   const intu = run("INTU");
   const m = intu.val.methods.find((x) => x.key === "dcfRev");
-  assert.ok(near(m.mid, 472, 5), `INTU ${m.mid}`);
-  // Marge wie im bisherigen RONIC-Check, seit Audit F3 ohne die Erträge der in der Überleitung addierten Bestände
-  // (opMarginTv/netMarginTv; bei gemeldetem operativem Ergebnis ist opMarginTv = opMargin)
+  assert.ok(near(m.mid, 395, 5), `INTU ${m.mid}`);
+  // Marge ohne die Erträge der in der Überleitung addierten Bestände (F3: opMarginTv/pretaxMarginTv), Steuer im Endwert = tM
   const k = run("KO"), ka = k.val.assumptions;
   assert.equal(ka.tv.mode, "valueDriver");
   assert.ok(near(k.ttm.opMarginTv, k.ttm.opMargin, 1e-12));
-  assert.ok(near(ka.tv.margin, k.ttm.opMarginTv * (1 - k.ttm.taxRate), 1e-12), "Qualität: TTM-Marge nach Steuern");
+  assert.ok(near(ka.tv.margin, k.ttm.opMarginTv * (1 - ka.tM), 1e-12), "Qualität: TTM-Marge × (1 − Grenzsteuersatz)");
+  assert.ok(ka.tM === 0.25 && ka.tMSrc.kind === "damodaran");
   const x = run("XOM"), xa = x.val.assumptions;
   const med10 = Engine.quantile(x.years.slice(-10).map((y) => y.opMarginTv).filter(Engine.isNum), 0.5);
-  assert.ok(near(xa.tv.margin, med10 * (1 - x.ttm.taxRate), 1e-12), "Zykliker: 10J-Median-Marge");
+  assert.ok(near(xa.tv.margin, med10 * (1 - xa.tM), 1e-12), "Zykliker: 10J-Median-Marge × (1 − tM)");
   const p = run("PLTR"), pa = p.val.assumptions;
   assert.equal(pa.useFcff, false);
   assert.equal(pa.tv.label, "Gewinn");
-  assert.ok(near(pa.tv.margin, p.ttm.netMarginTv, 1e-12), "Eigenkapitalebene: Gewinnmarge ohne Zinserträge auf addiertes Cash");
-  assert.ok(near(p.ttm.netMarginTv, (p.ttm.netIncome - p.ttm.intIncAT - p.ttm.eqIncUsed) / p.ttm.revenue, 1e-12));
+  assert.ok(near(pa.tv.margin, pa.path.omT * (1 - pa.tM), 1e-12), "Eigenkapitalebene: Vorsteuer-Zielmarge × (1 − tM)");
   // Basisszenario: Endwert = NOPAT_{N+1}/rT (KO: konstanter Satz)
   const b = ka.dcfBase;
   assert.ok(near(b.cfT / (ka.rT - ka.gT), b.nopatNext / ka.rT, 1e-6 * b.nopatNext));
-  // bisherige Formel liefert den Wert vor Schritt 3 (Rechenweg unverändert verfügbar)
-  const leg = Engine.dcfFcf(ka.cfNorm, ka.scen.base.g, ka.gT, ka.disc);
+  // bisherige Formel CF_N × (1 + g)/(r − g) auf demselben Pfad: bei g = Pfadende ist CF_N = NOPAT_N × (1 − g/rT), also gleich der Basis
+  const leg = Engine.dcfNopat({ ...ka.path, g0: ka.scen.base.g }, ka.disc, 10, { ronic: "legacy" });
   const legCell = k.val.sens.tv.rows.find((r) => near(r.gT, 0.025, 1e-12)).legacy.v;
   assert.ok(near(legCell, (leg.pv - ka.bridge) / k.shares, 1e-9));
+  assert.ok(near(legCell, k.val.methods.find((x) => x.key === "dcf").mid, 1e-9));
 });
 
 test("Sensitivität C: ewiges Wachstum × Endwert-Annahme, Jahre 1–10 getrennt vom Endwert", () => {
@@ -276,7 +277,11 @@ test("Sensitivität C: ewiges Wachstum × Endwert-Annahme, Jahre 1–10 getrennt
     assert.ok(near(base.path.v, mid, 1e-9), `${t}: Pfadende = 2,5 % ist der Basisfall`);
     // fester Pfad: Jahre 1–10 in allen Zeilen gleich; „Pfadende = g“ verschiebt sie
     assert.ok(C.rows.every((x) => near(x.base.ex, base.base.ex, 1e-9) && near(x.legacy.ex, base.base.ex, 1e-9)));
-    assert.ok(C.rows[2].path.ex > base.base.ex && C.rows[0].path.ex < base.base.ex);
+    // „Pfadende = g“: mehr Wachstum heißt seit Audit 2B (M2) auch mehr Reinvestition (Pfad endet bei g/RONIC). Der Barwert der
+    // Jahre 1–10 sinkt deshalb mit g, der Endwert steigt; mit RONIC = rT ändert sich der Gesamtwert kaum.
+    assert.ok(C.rows[2].path.ex < base.base.ex && C.rows[0].path.ex > base.base.ex);
+    assert.ok(C.rows[2].path.tv > base.base.tv && C.rows[0].path.tv < base.base.tv);
+    assert.ok(Math.abs(C.rows[2].path.v / mid - 1) < Math.abs(C.rows[2].legacy.v / mid - 1));
     // RONIC = rT: Endwert hängt kaum von g ab (nur über NOPAT_{N+1} = NOPAT_N × (1 + g))
     assert.ok(Math.abs(C.rows[2].base.tv / C.rows[0].base.tv - 1.035 / 1.015) < 1e-9);
     // bisherige Formel reagiert deutlich stärker auf g
@@ -320,10 +325,13 @@ test("Endwert-Anteil: > 100 % bei negativen Cashflows möglich, bei operativem W
 // Operativer Barwert des primären DCF unabhängig von der Engine-Bewertung nachgerechnet
 // (Endwert mit RONIC = Terminal-Satz und der NOPAT- bzw. Gewinnmarge aus den Annahmen)
 function pvOf(r, g0, disc) {
-  const a = r.val.assumptions;
+  // Seit Audit 2B (M1/M2): NOPAT-Pfad aus den veröffentlichten Annahmen (Umsatzbasis, Margenpfad, Steuersatz effektiv →
+  // Grenzsteuersatz, Reinvestition heute → g/RONIC); Endwert mit RONIC = Terminal-Satz. Ohne Marge: bisherige Rechnung.
+  const a = r.val.assumptions, P = a.path;
+  if (P) return Engine.dcfNopat({ rev0: P.rev0, om0: P.om0, omT: P.omT, ramp: P.ramp, tax0: P.tax0, taxT: P.taxT, rm0: P.rm0, gT: a.gT, g0 }, disc).pv;
   return a.m0 !== undefined
-    ? Engine.dcfRevenue(r.ttm.revenue, g0, a.gT, a.m0, a.mT, disc, a.ramp, 10, { tv: { nopatM: a.tv.margin, ronic: "rT" } }).pv
-    : Engine.dcfFcf(a.cfNorm, g0, a.gT, disc, 10, { tv: { nopat0: a.normRev * a.tv.margin, ronic: "rT" } }).pv;
+    ? Engine.dcfRevenue(r.ttm.revenue, g0, a.gT, a.m0, a.mT, disc, a.ramp, 10).pv
+    : Engine.dcfFcf(a.cfNorm, g0, a.gT, disc, 10).pv;
 }
 
 test("Reverse-DCF mit dynamischem Zinspfad: Rundreise (NVDA) und konstanter Satz (KO)", () => {

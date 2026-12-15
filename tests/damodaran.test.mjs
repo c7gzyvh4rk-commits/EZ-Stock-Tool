@@ -32,6 +32,19 @@ test("Betas: Parser liest Datenstand, Grenzsteuersatz und alle Pflichtspalten", 
   assert.equal(b.industries[2][IND_FIELDS.indexOf("buCashAvg")], 0.83);
 });
 
+test("Betas: fehlt die Zeile zum Grenzsteuersatz, bleibt er leer und es gibt eine Warnung (kein stiller Ersatzwert, Audit 2B M1)", () => {
+  const b = parseBetas(betaRows({ mutate: (r) => { r.splice(2, 1); } }));
+  assert.deepEqual(b.errors, []);
+  assert.equal(b.marginalTax, null);
+  const v = validateBetas(b);
+  assert.deepEqual(v.errors, []);
+  assert.ok(v.warnings.some((w) => w.includes("Grenzsteuersatz")), v.warnings.join("; "));
+  // vorhandener Wert wird übernommen, auch wenn er von 25 % abweicht
+  const b30 = parseBetas(betaRows({ mutate: (r) => { r[2] = ["If marginal tax rate =", null, 0.3]; } }));
+  assert.equal(b30.marginalTax, 0.3);
+  assert.ok(!validateBetas(b30).warnings.some((w) => w.includes("Grenzsteuersatz")));
+});
+
 test("Betas: harte Fehler (Struktur, Vollständigkeit, älterer Stand) verhindern die Übernahme", () => {
   // fehlende Spalte
   const noCol = parseBetas(betaRows({ mutate: (r) => { r[4] = r[4].map((h) => (h === "Beta" ? "Betaa" : h)); } }));
