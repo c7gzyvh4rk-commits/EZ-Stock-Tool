@@ -1410,6 +1410,9 @@ const Engine = (() => {
     return (lo + hi) / 2;
   }
 
+  // CAGR zwischen zwei Beträgen; bei nicht positivem Anfangs- oder Endwert gibt es keine sinnvolle Wachstumsrate (NaN)
+  const amtCagr = (a, b, N = 10) => (a > 0 && b > 0 ? (b / a) ** (1 / N) - 1 : NaN);
+
   // Damodaran-Branche: zuerst über den Ticker (Firmenliste), sonst über die häufigste Branche der US-Firmen mit gleichem SIC-Code
   function industryFor(ticker, sic, damo) {
     if (!damo || !damo.betas || !damo.betas.industries || !damo.map) return null;
@@ -1922,28 +1925,44 @@ const Engine = (() => {
       const g = solve((g0) => primary.raw(g0, 1).pv, target);
       if (isNum(g)) {
         implied = primary.key === "dcfRev"
-          ? { g0: g, kind: "rev", base0: ttm.revenue, margin: assumptions.mT,
+          ? { g0: g, kind: "rev", base0: ttm.revenue, margin: assumptions.mT, driver: "Umsatz",
             basis: pathSpec ? `Umsatz (${omLabel} → ${fmtP(assumptions.mT)}, Cashflow = ${tvLabel} − Reinvestition)` : `Umsatz (Marge → ${fmtP(assumptions.mT)})` }
-          : { g0: g, kind: "cf", base0: cfNorm, basis: (cyc ? "normalisierter " : "") + cfLabel };
-        // Cashflow in Jahr 10 aus demselben Modell (Reinvestition und Steuersatz der Reifephase eingerechnet)
-        implied.run = primary.raw(g, 1);
+          : { g0: g, kind: "cf", base0: cfNorm, driver: pathSpec ? "Umsatz" : "Cashflow", basis: (cyc ? "normalisierter " : "") + cfLabel };
+        // Cashflows aus demselben Modell (Reinvestition und Steuersatz der Reifephase eingerechnet)
+        const run = primary.raw(g, 1), runRef = primary.raw(gBase, 1);
+        implied.cf0 = implied.kind === "cf" ? cfNorm : ttm.revenue * m0;
+        implied.cfEnd = run.cfEnd; implied.refCfEnd = runRef.cfEnd;
       } else implied = { unsolved: true, target, basis: primary.name };
     }
+    // Zwei verschiedene Wachstumsraten (Nachkorrektur 2B): Das Startwachstum g0 und revCagr beschreiben den Modelltreiber
+    // (beim NOPAT-Pfad den Umsatz), cfCagr das tatsächliche Wachstum des Cashflows, (CF_10/CF_0)^(1/10) − 1. Beide weichen
+    // voneinander ab, weil sich Marge, Steuersatz und Reinvestitionsquote im Pfad ändern.
+    //   cagr, endVal, mult, ref beziehen sich immer auf dieselbe Größe (what): Umsatz bei kind "rev", Cashflow bei kind "cf".
+    //   Ist CF_0 oder CF_10 nicht positiv, bleibt die Cashflow-CAGR leer (cfCagrNote) statt einen irreführenden Wert zu zeigen.
     if (implied && !implied.unsolved && implied.kind !== "pb") {
-      implied.cagr = pathCagr(implied.g0);
-      implied.endVal = implied.base0 * (1 + implied.cagr) ** 10;
-      implied.mult = (1 + implied.cagr) ** 10;
-      if (implied.kind === "rev") implied.cfEnd = implied.run ? implied.run.cfEnd : implied.endVal * implied.margin;
-      else if (implied.run) { implied.endVal = implied.run.cfEnd; implied.mult = implied.endVal / implied.base0; }
-      delete implied.run;
+      const drv = pathCagr(implied.g0);
+      implied.driver = implied.driver || "Cashflow";
+      implied.revCagr = implied.driver === "Umsatz" ? drv : NaN;
+      if (!isNum(implied.cfEnd)) { implied.cf0 = implied.base0; implied.cfEnd = implied.base0 * (1 + drv) ** 10; }
+      implied.cfCagr = amtCagr(implied.cf0, implied.cfEnd);
+      implied.cfMult = implied.cf0 > 0 && implied.cfEnd > 0 ? implied.cfEnd / implied.cf0 : NaN;
+      if (!isNum(implied.cfCagr)) implied.cfCagrNote = `keine Cashflow-Wachstumsrate: ${implied.cf0 > 0 ? "der Cashflow in Jahr 10" : "der Start-Cashflow"} ist nicht positiv`;
+      if (implied.kind === "rev") {
+        implied.what = "Umsatz"; implied.cagr = drv; implied.mult = (1 + drv) ** 10; implied.endVal = implied.base0 * implied.mult;
+      } else { implied.what = "Cashflow"; implied.cagr = implied.cfCagr; implied.endVal = implied.cfEnd; implied.mult = implied.cfMult; }
       implied.histRev5 = st.g5; implied.histRev3 = st.g3; implied.histRev10 = g10;
-      if (!implied.refType) Object.assign(implied, { ref: pathCagr(gBase), refG0: gBase, refType: "model", refLabel: "DCF-Basisszenario" });
+      // Vergleichswert auf derselben Bezugsgröße: Umsatz- bzw. Cashflow-CAGR des Basisszenarios
+      if (!implied.refType) Object.assign(implied, { ref: implied.kind === "rev" ? pathCagr(gBase) : amtCagr(implied.cf0, implied.refCfEnd),
+        refRev: implied.driver === "Umsatz" ? pathCagr(gBase) : NaN, refG0: gBase, refType: "model", refLabel: "DCF-Basisszenario" });
       // Größen-Check: nur bei eingepreister 10J-Umsatz-CAGR (gleiche Messgröße und Laufzeit wie die Faustregel).
       // Unbelegte Faustregel ohne Basisrate-Zahl; eine Cashflow-CAGR wird nicht mit Umsatzwachstum verglichen.
       implied.bigCo = implied.kind === "rev" && ttm.revenue > 50e9 && implied.cagr > 0.10;
     }
 
-    // --- Reverse-WACC: welcher konstante Kapitalkostensatz rechtfertigt den Kurs bei unverändertem operativem Basisszenario?
+    // --- Reverse-WACC: welcher konstante Kapitalkostensatz rechtfertigt den Kurs bei unveränderten Umsatz- und Margenannahmen
+    // des Basisszenarios? Unverändert bleiben Wachstumspfad, Margen, Steuersätze und die Reinvestition der Jahre 1–5. Die
+    // langfristige Reinvestition ändert sich modellbedingt mit dem gesuchten Satz: Der Pfad der Jahre 6–10 und der Endwert
+    // zielen auf g/RONIC mit RONIC = rT. Ein niedrigerer Satz bedeutet also auch mehr Reinvestition (und umgekehrt).
     let impliedR = null;
     if (dcfUsed) {
       const target = mcap + bridge;
@@ -2231,8 +2250,9 @@ const Engine = (() => {
     if (im && isNum(im.cagr) && isNum(im.ref)) {
       const gap = im.cagr - im.ref;
       const refTxt = im.refType === "model" ? `das ${im.refLabel} unterstellt ~${fmtP(im.ref)}` : `${im.refLabel}: ${fmtP(im.ref)}`;
-      if (gap > 0.03) { impDir = -1; r(3, "Hohe Erwartungen eingepreist", `Der Kurs setzt ~${fmtP(im.cagr)} p.a. Wachstum über 10 Jahre voraus (Start ${fmtP(im.g0)}, abklingend), ${refTxt}. Enttäuschungen werden teuer.`); }
-      else if (gap < -0.03) { impDir = 1; c(3, "Niedrige Erwartungen eingepreist", `Eingepreist sind nur ~${fmtP(im.cagr)} p.a. über 10 Jahre (Start ${fmtP(im.g0)}), ${refTxt}.`); }
+      const start = `Startwachstum ${im.driver === im.what ? "" : `des ${im.driver}es `}${fmtP(im.g0)}, abklingend`;
+      if (gap > 0.03) { impDir = -1; r(3, "Hohe Erwartungen eingepreist", `Der Kurs setzt ~${fmtP(im.cagr)} p.a. ${im.what}wachstum über 10 Jahre voraus (${start}), ${refTxt}. Enttäuschungen werden teuer.`); }
+      else if (gap < -0.03) { impDir = 1; c(3, "Niedrige Erwartungen eingepreist", `Eingepreist sind nur ~${fmtP(im.cagr)} p.a. ${im.what}wachstum über 10 Jahre (${start}), ${refTxt}.`); }
     }
     // Banken: eingepreiste dauerhafte Eigenkapitalrendite vs. Median der letzten 5 Jahre (gleiches KBV-Modell)
     if (im && im.kind === "pb" && im.inRange && isNum(im.roeImpl) && isNum(im.roe5)) {
@@ -2657,7 +2677,7 @@ const Engine = (() => {
   }
 
   return {
-    analyze, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, fadeAt, targetMargin, MARGIN_REVERSION, solve, parseYahoo, parseStooq, parseFred,
+    analyze, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, fadeAt, targetMargin, MARGIN_REVERSION, solve, amtCagr, parseYahoo, parseStooq, parseFred,
     pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf, interestSourceText, shareBasisOf, shareInstruments, SHARE_KIND_TEXT, checkPretax, interestChain, tsmIncrement,
     marketStats, ttmOf, flowSeries, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
@@ -3011,22 +3031,25 @@ const Engine = (() => {
     const ttmLabel = res.ttm.end ? `TTM bis ${res.ttm.end}` : "";
     const imp = vd && vd.unreliable ? null : v.implied;
     let impText = "";
-    if (imp && isNum(imp.cagr)) {
+    if (imp && isNum(imp.g0)) {
       const gTxt = fmtP(v.assumptions.gT);
-      const endTxt = imp.kind === "rev"
-        ? `Das entspräche einem Umsatz von ≈ <b>${fmtM(imp.endVal)}</b> in Jahr 10 (${nf(1).format(imp.mult)}× heute) und rund ${fmtM(imp.cfEnd)} freiem Cashflow pro Jahr.`
-        : `Der Cashflow müsste von ${fmtM(imp.base0)} auf ≈ <b>${fmtM(imp.endVal)}</b> in Jahr 10 steigen (${nf(1).format(imp.mult)}×).`;
+      const revTxt = isNum(imp.revCagr) ? ` (≈ ${imp.kind === "rev" ? "<b>" : ""}${fmtP(imp.revCagr)} p.a.${imp.kind === "rev" ? "</b>" : ""} Umsatzwachstum über 10 Jahre)` : "";
+      const cfTxt = isNum(imp.cfCagr)
+        ? `${esc(imp.cfWord || "Der Cashflow")} ${imp.cfMult >= 1 ? "steigt" : "sinkt"} dabei von ${fmtM(imp.cf0)} auf ≈ <b>${fmtM(imp.cfEnd)}</b> in Jahr 10 (${nf(1).format(imp.cfMult)}×), also um ${imp.kind === "cf" ? "<b>" : ""}${fmtP(imp.cfCagr)} p.a.${imp.kind === "cf" ? "</b>" : ""}`
+          + (isNum(imp.revCagr) ? "; der Unterschied zum Umsatz kommt aus Marge, Steuersatz und Reinvestition." : ".")
+        : `Der Cashflow geht dabei von ${fmtM(imp.cf0)} auf ≈ ${fmtM(imp.cfEnd)} in Jahr 10 (${esc(imp.cfCagrNote || "")}).`;
+      const endTxt = (imp.kind === "rev" ? `Der Umsatz läge in Jahr 10 bei ≈ <b>${fmtM(imp.endVal)}</b> (${nf(1).format(imp.mult)}× heute). ` : "") + cfTxt;
       let cmp = "";
-      if (isNum(imp.ref)) {
+      if (isNum(imp.ref) && isNum(imp.cagr)) {
         const d = imp.cagr - imp.ref;
         const verdictTxt = d > 0.03 ? "<b>der Markt erwartet mehr.</b>" : d < -0.03 ? "<b>der Markt erwartet weniger.</b>" : "Erwartung im Rahmen.";
         cmp = imp.refType === "model"
-          ? ` Zum Vergleich: Das ${esc(imp.refLabel)} unterstellt ${isNum(imp.refG0) ? fmtP(imp.refG0) + " Start, " : ""}≈ ${fmtP(imp.ref)} p.a. → ${verdictTxt}`
+          ? ` Zum Vergleich: Das ${esc(imp.refLabel)} unterstellt ${isNum(imp.refG0) ? fmtP(imp.refG0) + " Startwachstum und " : ""}≈ ${fmtP(imp.ref)} p.a. ${esc(imp.what)}wachstum → ${verdictTxt}`
           : ` Zum Vergleich: ${esc(imp.refLabel)} ${fmtP(imp.ref)} p.a. → ${verdictTxt}`;
       }
       const big = imp.bigCo ? `<div style="margin-top:6px">${dot("y")} Für ein Unternehmen mit bereits ${fmtM(res.ttm.revenue)} Umsatz ist das anspruchsvoll. Faustregel, im Tool nicht mit Basisraten belegt: Über 10 % Umsatzwachstum pro Jahr über ein Jahrzehnt ist in dieser Größe ungewöhnlich.</div>` : "";
       const hist = [["3J", imp.histRev3], ["5J", imp.histRev5], ["10J", imp.histRev10]].filter(([, x]) => isNum(x)).map(([k, x]) => `${k} ${fmtP(x)}`).join(", ");
-      impText = `<div class="implied"><b>Reverse-DCF:</b> Der aktuelle Kurs impliziert ca. <b>${fmtP(imp.g0)} Startwachstum</b>, abklingend auf ${gTxt} (≈ <b>${fmtP(imp.cagr)} p.a.</b> über 10 Jahre; Basis: ${esc(imp.basis)}). ${endTxt}${cmp}${big}
+      impText = `<div class="implied"><b>Reverse-DCF:</b> Der aktuelle Kurs impliziert ca. <b>${fmtP(imp.g0)} Startwachstum</b> ${imp.driver === "Umsatz" ? "des Umsatzes" : imp.driver === "Dividende" ? "der Dividende" : "des Cashflows"}, abklingend auf ${gTxt}${revTxt}. Basis: ${esc(imp.basis)}. ${endTxt}${cmp}${big}
         ${hist ? `<div class="small muted" style="margin-top:6px">Historisches Umsatzwachstum (nur zur Info, kein Maßstab für die nächsten 10 Jahre): ${hist}.</div>` : ""}${rwText()}</div>`;
     } else if (imp && imp.kind === "pb") {
       const lim = `${nf(1).format(imp.limits[0])}–${nf(0).format(imp.limits[1])}`;
@@ -3051,11 +3074,11 @@ const Engine = (() => {
       if (!ir) return "";
       const eqTxt = isNum(ir.rEq) ? (isNum(v.assumptions.disc) ? `Das Modell verwendet ${fmtP(ir.rEq)}.` : `Das Modell verwendet ${fmtP(v.assumptions.r)} → ${fmtP(v.assumptions.rT)} (Reifephase); das entspricht konstant ${fmtP(ir.rEq)}.`) : "";
       const body = ir.status === "ok"
-        ? `Bei unverändertem operativem Basisszenario rechtfertigen konstante ${esc(ir.kind)} von <b>${fmtP(ir.r)}</b> den aktuellen Kurs. ${eqTxt} ${ir.r < ir.rEq - 0.005 ? "Der Markt verlangt also eine niedrigere Rendite – oder erwartet mehr als das Basisszenario." : ir.r > ir.rEq + 0.005 ? "Der Markt verlangt also eine höhere Rendite – oder erwartet weniger als das Basisszenario." : ""}`
+        ? `Bei unveränderten Umsatz- und Margenannahmen des Basisszenarios rechtfertigen konstante ${esc(ir.kind)} von <b>${fmtP(ir.r)}</b> den aktuellen Kurs. ${eqTxt} ${ir.r < ir.rEq - 0.005 ? "Der Markt verlangt also eine niedrigere Rendite – oder erwartet mehr als das Basisszenario." : ir.r > ir.rEq + 0.005 ? "Der Markt verlangt also eine höhere Rendite – oder erwartet weniger als das Basisszenario." : ""}`
         : ir.status === "aboveMax" ? `nicht lösbar: Selbst ${esc(ir.kind)} knapp über dem ewigen Wachstum (${fmtP(ir.lo)}) erreichen den aktuellen Börsenwert nicht. ${eqTxt}`
         : ir.status === "belowMin" ? `über ${fmtP(ir.hi, 0)}: Der Kurs liegt so tief, dass selbst ${esc(ir.kind)} von ${fmtP(ir.hi, 0)} ihn noch rechtfertigen. ${eqTxt}`
         : `nicht lösbar (Börsenwert abzüglich Brücke ≤ 0 oder Modell nicht monoton). ${eqTxt}`;
-      const ronNote = v.assumptions.tv && v.assumptions.tv.mode === "valueDriver" ? " Die Rendite auf Neuinvestitionen im Endwert bewegt sich mit dem Satz (RONIC = Kapitalkosten)." : "";
+      const ronNote = v.assumptions.tv && v.assumptions.tv.mode === "valueDriver" ? " Die langfristige Reinvestition bleibt dabei nicht fest: Sie beträgt g/RONIC mit RONIC = Kapitalkosten und passt sich in den Jahren 6–10 und im Endwert dem jeweiligen Satz an." : "";
       return `<div style="margin-top:8px"><b>Reverse-WACC:</b> ${body} <span class="small muted">Abgeleitete Größe aus den Modellannahmen, keine Renditeprognose.${ronNote}</span></div>`;
     }
 
@@ -3224,16 +3247,16 @@ const Engine = (() => {
     const impShort = (() => {
       const cmpTxt = (d) => d > 0.03 ? "<b>Der Markt erwartet mehr.</b>" : d < -0.03 ? "<b>Der Markt erwartet weniger.</b>" : "Erwartung im Rahmen.";
       if (imp && isNum(imp.cagr)) {
-        const what = imp.kind === "rev" ? "Umsatzwachstum" : res.cls.type === "reit" ? "FFO-Wachstum" : "Cashflow-Wachstum";
         const ref = isNum(imp.ref) ? ` ${imp.refType === "model" ? `Basisszenario: ≈ ${fmtP(imp.ref)} p.a.` : `${esc(imp.refLabel)}: ${fmtP(imp.ref)} p.a.`} → ${cmpTxt(imp.cagr - imp.ref)}` : "";
-        return `Eingepreist: ≈ <b>${fmtP(imp.cagr)} p.a. ${what}</b> über 10 Jahre.${ref}`;
+        return `Eingepreist: ≈ <b>${fmtP(imp.cagr)} p.a. ${esc(imp.what)}wachstum</b> über 10 Jahre${imp.kind === "cf" && isNum(imp.revCagr) ? ` (Umsatz: ≈ ${fmtP(imp.revCagr)} p.a.)` : ""}.${ref}`;
       }
+      if (imp && isNum(imp.g0)) return `Eingepreist: <b>${fmtP(imp.g0)} Startwachstum</b>${isNum(imp.revCagr) ? ` des Umsatzes (≈ ${fmtP(imp.revCagr)} p.a. über 10 Jahre)` : ""}; ${esc(imp.cfCagrNote || "")}.`;
       if (imp && imp.kind === "pb") return imp.inRange
         ? `Eingepreist: dauerhaft ≈ <b>${fmtP(imp.roeImpl)} Eigenkapitalrendite</b>${isNum(imp.roe5) ? ` (5-Jahres-Median ${fmtP(imp.roe5)}) → ${cmpTxt(imp.roeImpl - imp.roe5)}` : "."}`
         : `Eingepreiste Eigenkapitalrendite nicht bestimmbar: Markt-KBV ${nf(2).format(imp.pb)} außerhalb des Modellbereichs ${nf(1).format(imp.limits[0])}–${nf(0).format(imp.limits[1])}.`;
       if (imp && imp.unsolved) return "Eingepreistes Wachstum nicht bestimmbar: Das Modell erreicht den Börsenwert mit keiner Startwachstumsrate zwischen −50 % und +150 %.";
       const ir = v.impliedR;
-      if (ir && ir.status === "ok" && !(vd && vd.unreliable)) return `Eingepreist: ${esc(ir.kind)} von <b>${fmtP(ir.r)}</b> bei unverändertem Basisszenario (Modell: ${fmtP(ir.rEq)}).`;
+      if (ir && ir.status === "ok" && !(vd && vd.unreliable)) return `Eingepreist: ${esc(ir.kind)} von <b>${fmtP(ir.r)}</b> bei unveränderten Umsatz- und Margenannahmen (Modell: ${fmtP(ir.rEq)}).`;
       return "";
     })();
     // Aufklappbare Abschnitte; geöffnete bleiben beim Neuzeichnen (Theme, Einstellungen) offen

@@ -7,6 +7,11 @@
 //                                                 (ältere Stände ohne diese Angaben zeigen „–“)
 //   node tools/report.mjs --dcf                -> zusätzlich DCF-Pfad: Steuersatz effektiv → Grenzsteuersatz, Margen,
 //                                                 Reinvestition heute → g/RONIC, Übergang Jahr 10 → Endwert (ab Audit 2B)
+//   node tools/report.mjs --implied            -> zusätzlich Reverse-DCF: Startwachstum und CAGR des Modelltreibers (Umsatz bzw.
+//                                                 Dividende), Cashflow heute → Jahr 10, Multiplikator, Cashflow-CAGR, Basisszenario
+//
+// Spalte „eingepreist (10J)“: Umsatz-CAGR bei Wachstumsfirmen, Cashflow- bzw. Dividenden-CAGR bei den übrigen, ROE bei Banken.
+// Stände vor der Nachkorrektur zu Audit 2B zeigen auch bei Niveau-Typen die Wachstumsrate des Umsatzes („Treiber“).
 //
 // „Stichtag“ ist der Bewertungsstichtag (TTM-Ende): Barwerte gelten zu diesem Datum, der Kurs stammt vom „Kurs vom“-Datum.
 //
@@ -53,6 +58,10 @@ for (const t of TICKERS) {
     intrinsicMid: v.intrinsic && v.intrinsic.mid, relativeMid: v.relative && v.relative.mid,
     beta: a.betaUsed ?? a.beta, betaReg: r.mkt && r.mkt.beta, r: a.r ?? v.r, rT: a.rT,
     implied: v.implied ? (v.implied.kind === "pb" ? v.implied.roeImpl : v.implied.cagr) : NaN, impliedKind: v.implied && v.implied.kind, impliedR: v.impliedR ? v.impliedR.r : v.implied && v.implied.kind === "pb" ? v.implied.rImpl : NaN, tvShare: a.tvShare,
+    impliedWhat: !v.implied || v.implied.unsolved ? null : v.implied.kind === "pb" ? "ROE" : v.implied.what || (v.implied.kind === "rev" ? "Umsatz" : "Treiber"),
+    impliedRef: v.implied ? v.implied.ref : NaN,
+    impliedDetail: v.implied && v.implied.what ? { driver: v.implied.driver, g0: v.implied.g0, refG0: v.implied.refG0, revCagr: v.implied.revCagr, refRev: v.implied.refRev, cf0: v.implied.cf0, cfEnd: v.implied.cfEnd,
+      cfMult: v.implied.cfMult, cfCagr: v.implied.cfCagr, note: v.implied.cfCagrNote || null } : null,
     methods: v.methods.map((m) => `${m.name}: ${num(m.mid)}`).join("; "),
     issues: r.dataIssues.length,
     // Herkunft der Daten (Audit F1/F2/F4); ältere Engine-Stände liefern diese Felder nicht
@@ -69,10 +78,10 @@ for (const t of TICKERS) {
 }
 
 const md = [
-  `| Ticker | Typ | Stichtag | Kurs vom | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepr. CAGR (Banken: ROE) | impl. r | TV-Anteil |`,
+  `| Ticker | Typ | Stichtag | Kurs vom | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepreist (10J) | impl. r | TV-Anteil |`,
   `|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`,
   ...rows.map((x) => x.error ? `| ${x.t} | Fehler: ${x.error} |||||||||||||| ` :
-    `| ${x.t} | ${x.type} | ${x.valDate || "–"} | ${x.priceDate || "–"} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedKind === "pb" ? "ROE " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
+    `| ${x.t} | ${x.type} | ${x.valDate || "–"} | ${x.priceDate || "–"} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedWhat ? x.impliedWhat + " " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
 ].join("\n");
 console.log(md);
 if (args.includes("--sources")) {
@@ -87,6 +96,15 @@ if (args.includes("--dcf")) {
   for (const x of rows) if (!x.error && x.path) {
     const P = x.path;
     console.log(`| ${x.t} | ${P.kind === "level" ? "Niveau" : "Marge"} | ${pct(P.om0)} → ${pct(P.omT)}${P.kind === "margin" ? ` (${pct(P.omMed5)}, ${num(P.lambda, 2)})` : ""} | ${pct(P.tax0)} → ${pct(P.taxT, 0)} | ${pct(P.nm0)} → ${pct(P.nmT)} | ${pct(P.cfm0)} | ${pct(P.rr0, 0)} → ${pct(P.rrT, 0)} | ${pct(P.jumpTV, 2)} |`);
+  }
+}
+if (args.includes("--implied")) {
+  const mio = (v) => num(v / 1e6);
+  console.log("\n| Ticker | Treiber | Startwachstum (Basisszenario) | Umsatz-CAGR 10J (Basisszenario) | Cashflow heute → Jahr 10 (Mio. $) | Multiplikator | Cashflow-CAGR 10J | verglichen wird | Basisszenario |");
+  console.log("|---|---|---|---|---|---|---|---|---|");
+  for (const x of rows) if (!x.error && x.impliedDetail) {
+    const d = x.impliedDetail;
+    console.log(`| ${x.t} | ${d.driver} | ${pct(d.g0)} (${pct(d.refG0)}) | ${pct(d.revCagr, 2)} (${pct(d.refRev, 2)}) | ${mio(d.cf0)} → ${mio(d.cfEnd)} | ${num(d.cfMult, 2)}× | ${d.note || pct(d.cfCagr, 2)} | ${x.impliedWhat} ${pct(x.implied, 2)} | ${pct(x.impliedRef, 2)} |`);
   }
 }
 if (args.includes("--methods")) for (const x of rows) if (!x.error) console.log(`\n${x.t}: ${x.methods}`);
