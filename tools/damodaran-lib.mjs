@@ -7,6 +7,7 @@ export const SOURCES = {
   betas: "https://pages.stern.nyu.edu/~adamodar/pc/datasets/betas.xls",
   erp: "https://pages.stern.nyu.edu/~adamodar/pc/implprem/ERPbymonth.xlsx",
   indname: "https://pages.stern.nyu.edu/~adamodar/pc/datasets/indname.xlsx",
+  leases: "https://pages.stern.nyu.edu/~adamodar/pc/datasets/leaseeffect.xls",
 };
 
 // Spalten je Branche im Snapshot (kompakt als Arrays gespeichert)
@@ -49,6 +50,43 @@ export function parseBetas(rows) {
   // Grenzsteuersatz nur aus der Datei; fehlt die Zeile, bleibt er leer (Warnung in validateBetas). Der Rechenkern nutzt dann
   // seinen ausgewiesenen Rückfall (25 %) und kennzeichnet ihn als solchen, statt einen stillen Ersatzwert als Damodaran-Wert zu führen.
   return { asOf, marginalTax: isNum(marginalTax) ? marginalTax : null, industries, errors };
+}
+
+// ---------------------------------------------------------------- Leasinganteil an den Schulden (leaseeffect.xls, Blatt "Industry Averages")
+// Die D/E-Quote in betas.xls enthält Leasing. Für die WACC-Gewichte der Reifephase braucht das Tool die Quote ohne Leasing:
+// D/E ohne = D/E mit × (1 − Leasinganteil). Der Anteil steht als „Lease Debt as % of Total Debt“ direkt in der Datei und wird gegen
+// 1 − „Total Debt without leases“/„Total Debt with Leases“ geprüft. (Die Spalte „Market Debt to Capital without leases“ ist
+// ungeeignet: Sie beruht auf der gemeldeten Gesamtverschuldung, die Leasingverbindlichkeiten teilweise schon enthält.)
+export function parseLeases(rows) {
+  const errors = [];
+  let asOf = null;
+  for (const r of rows.slice(0, 15)) if (norm(r[0]).startsWith("date updated")) asOf = isoDate(r[1]);
+  const hi = rows.findIndex((r) => norm(r[0]) === "industry name");
+  if (hi < 0) return { errors: ["Kopfzeile „Industry Name“ nicht gefunden"] };
+  const head = rows[hi].map(norm);
+  const C = { share: head.indexOf("lease debt as % of total debt"), wo: head.indexOf("total debt without leases"), w: head.indexOf("total debt with leases") };
+  for (const [k, i] of Object.entries(C)) if (i < 0) errors.push(`Spalte für „${k}“ fehlt`);
+  if (!asOf) errors.push("Datenstand („Date updated“) nicht lesbar");
+  if (errors.length) return { errors };
+  const share = {};
+  for (const r of rows.slice(hi + 1)) {
+    const name = String(r[0] == null ? "" : r[0]).trim();
+    if (!name || !isNum(r[C.share])) continue;
+    if (isNum(r[C.wo]) && r[C.w] > 0 && Math.abs(1 - r[C.wo] / r[C.w] - r[C.share]) > 0.005) { errors.push(`Branche „${name}“: Leasinganteil passt nicht zu den Schuldensummen`); continue; }
+    share[name] = r[C.share];
+  }
+  return { asOf, share, errors };
+}
+export function validateLeases(l, betas, prev) {
+  const errors = [...(l.errors || [])], warnings = [];
+  if (!l.share) return { errors, warnings };
+  for (const [n, x] of Object.entries(l.share)) if (!(x >= 0 && x <= 1)) errors.push(`${n}: Leasinganteil ${x} außerhalb [0, 1]`);
+  const names = ((betas && betas.industries) || []).map((r) => r[0]), miss = names.filter((n) => !(n in l.share));
+  if (Object.keys(l.share).length < 80) errors.push(`nur ${Object.keys(l.share).length} Branchen (erwartet ≥ 80)`);
+  else if (miss.length) warnings.push(`Leasinganteil fehlt für ${miss.length} Branchen (${miss.slice(0, 3).join(", ")}${miss.length > 3 ? ", …" : ""}) – dort D/E mit Leasing`);
+  if (betas && betas.asOf && l.asOf !== betas.asOf) warnings.push(`Datenstand der Leasinganteile (${l.asOf}) weicht von den Betas (${betas.asOf}) ab`);
+  if (prev && prev.asOf && l.asOf < prev.asOf) errors.push(`Datenstand ${l.asOf} ist älter als der vorhandene (${prev.asOf})`);
+  return { errors, warnings };
 }
 
 // ---------------------------------------------------------------- Implizite ERP (ERPbymonth.xlsx)

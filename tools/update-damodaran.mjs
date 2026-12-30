@@ -2,7 +2,7 @@
 // und legt datierte Kopien in data/damodaran/history/ ab (für spätere Backtests).
 //
 //   node tools/update-damodaran.mjs                 -> Abruf von pages.stern.nyu.edu
-//   node tools/update-damodaran.mjs --from <dir>    -> lokale Dateien betas.xls, ERPbymonth.xlsx, indname.xlsx
+//   node tools/update-damodaran.mjs --from <dir>    -> lokale Dateien betas.xls, ERPbymonth.xlsx, indname.xlsx, leaseeffect.xls
 //   node tools/update-damodaran.mjs --force-betas   -> Betas/Zuordnung auch bei unverändertem Datenstand neu einlesen
 //
 // Ablauf: Abruf -> Einlesen -> Prüfen. Harte Fehler: Teil wird nicht übernommen, alter Stand bleibt, Exit-Code 1.
@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SOURCES, IND_FIELDS, parseBetas, parseErp, buildMapping, validateBetas, validateErp, validateMapping, readBlock, writeBlock } from "./damodaran-lib.mjs";
+import { SOURCES, IND_FIELDS, parseBetas, parseErp, buildMapping, validateBetas, validateErp, validateMapping, parseLeases, validateLeases, readBlock, writeBlock } from "./damodaran-lib.mjs";
 
 // SheetJS ist bewusst keine Abhängigkeit in package.json: Die App und der Cloudflare-Build bleiben
 // abhängigkeitsfrei. Installation (Version fest, Prüfsumme geprüft): npm run setup:xlsx
@@ -101,6 +101,21 @@ try {
     }
   }
 } catch (err) { failed = true; console.error("  FEHLER (Betas):", err.message); }
+
+// --- Leasinganteil an den Branchenschulden (jährlich, zusammen mit den Betas)
+console.log("Leasinganteile …");
+try {
+  const l = parseLeases(sheetRows(await load(SOURCES.leases), "Industry Averages"));
+  const v = validateLeases(l, snap.betas, forceBetas ? null : prev.leases);
+  report("Leasinganteile", v);
+  if (v.errors.length) failed = true;
+  else if (!forceBetas && prev.leases && prev.leases.asOf === l.asOf) console.log(`  unverändert (Stand ${l.asOf})`);
+  else {
+    snap.leases = { asOf: l.asOf, fetched: today, source: SOURCES.leases, share: l.share, warnings: v.warnings };
+    writeHist(`leases-${l.asOf.slice(0, 7)}.json`, snap.leases);
+    console.log(`  übernommen: ${Object.keys(l.share).length} Branchen (Stand ${l.asOf})`);
+  }
+} catch (err) { failed = true; console.error("  FEHLER (Leasinganteile):", err.message); }
 
 if (JSON.stringify(snap) !== JSON.stringify(prev)) {
   fs.writeFileSync(indexPath, writeBlock(html, snap));

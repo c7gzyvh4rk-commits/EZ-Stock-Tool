@@ -9,6 +9,9 @@
 //                                                 Reinvestition heute → g/RONIC, Übergang Jahr 10 → Endwert (ab Audit 2B)
 //   node tools/report.mjs --implied            -> zusätzlich Reverse-DCF: Startwachstum und CAGR des Modelltreibers (Umsatz bzw.
 //                                                 Dividende), Cashflow heute → Jahr 10, Multiplikator, Cashflow-CAGR, Basisszenario
+//   node tools/report.mjs --capital            -> zusätzlich Schuldenstatus, Leasing, Verschuldung für Beta und WACC-Gewicht (ab 2C)
+//   node tools/report.mjs --confidence         -> zusätzlich Konfidenzpunkte mit allen Abzügen und ihren Eingangsgrößen
+//   node tools/report.mjs --sector             -> zusätzlich Persistenzszenarien der Banken und Dividendenmodell der REITs (ab 2C)
 //
 // Spalte „eingepreist (10J)“: Umsatz-CAGR bei Wachstumsfirmen, Cashflow- bzw. Dividenden-CAGR bei den übrigen, ROE bei Banken.
 // Stände vor der Nachkorrektur zu Audit 2B zeigen auch bei Niveau-Typen die Wachstumsrate des Umsatzes („Treiber“).
@@ -62,6 +65,12 @@ for (const t of TICKERS) {
     impliedRef: v.implied ? v.implied.ref : NaN,
     impliedDetail: v.implied && v.implied.what ? { driver: v.implied.driver, g0: v.implied.g0, refG0: v.implied.refG0, revCagr: v.implied.revCagr, refRev: v.implied.refRev, cf0: v.implied.cf0, cfEnd: v.implied.cfEnd,
       cfMult: v.implied.cfMult, cfCagr: v.implied.cfCagr, note: v.implied.cfCagrNote || null } : null,
+    dist: v.verdict && v.verdict.dist && !v.verdict.unreliable ? v.verdict.dist.rel : NaN, confScore: r.confScore, confInputs: r.confInputs || null,
+    debt: r.ttm.debt, debtKnown: r.ttm.debtKnown, debtStatus: r.ttm.debtStatus || (r.ttm.debtKnown ? "reported" : r.ttm.debtProxy ? "Näherung" : "nicht gefunden"), debtLast: r.ttm.debtLast || null,
+    lease: r.ttm.lease || null, flAdded: r.ttm.flAdded, debtInclFl: r.ttm.debtInclFl, deBeta: a.deBeta ?? a.de, wD: a.wacc ? a.wD : NaN, taxWacc: a.wacc ? a.wacc.t : NaN, term: a.term ? { deT: a.term.deT, deW: a.term.deW, wDT: a.term.wDT } : null,
+    level: a.useFcff === undefined ? "–" : a.useFcff ? "FCFF/WACC" : "Eigenkapital",
+    bank: a.bank ? { roe0: a.bank.roe0, payout: a.bank.payout, gBook: a.bank.gBook, cases: a.bank.cases, implied: v.implied && { roeImpl: v.implied.roeImpl, omega: v.implied.omega, rImpl: v.implied.rImpl } } : null,
+    reit: a.ddm ? { ...a.ddm, gPerp: v.implied ? v.implied.gPerp : NaN } : null,
     methods: v.methods.map((m) => `${m.name}: ${num(m.mid)}`).join("; "),
     issues: r.dataIssues.length,
     // Herkunft der Daten (Audit F1/F2/F4); ältere Engine-Stände liefern diese Felder nicht
@@ -78,10 +87,10 @@ for (const t of TICKERS) {
 }
 
 const md = [
-  `| Ticker | Typ | Stichtag | Kurs vom | Kurs | Urteil | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepreist (10J) | impl. r | TV-Anteil |`,
-  `|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`,
-  ...rows.map((x) => x.error ? `| ${x.t} | Fehler: ${x.error} |||||||||||||| ` :
-    `| ${x.t} | ${x.type} | ${x.valDate || "–"} | ${x.priceDate || "–"} | ${num(x.price, 2)} | ${x.verdict} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedWhat ? x.impliedWhat + " " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
+  `| Ticker | Typ | Stichtag | Kurs vom | Kurs | Urteil | Kurs zum Basiswert | Konfidenz | Innerer Wert (pess.–Basis–opt.) | Hist. Multiples | Beta | r | rT | eingepreist (10J) | impl. r | TV-Anteil |`,
+  `|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`,
+  ...rows.map((x) => x.error ? `| ${x.t} | Fehler: ${x.error} ||||||||||||||| ` :
+    `| ${x.t} | ${x.type} | ${x.valDate || "–"} | ${x.priceDate || "–"} | ${num(x.price, 2)} | ${x.verdict} | ${Number.isFinite(x.dist) ? (x.dist > 0 ? "+" : "") + pct(x.dist, 0) : "–"} | ${x.conf} | ${x.intrinsic} | ${x.relative} | ${num(x.beta, 2)} | ${pct(x.r)} | ${pct(x.rT)} | ${x.impliedWhat ? x.impliedWhat + " " : ""}${pct(x.implied)} | ${pct(x.impliedR)} | ${pct(x.tvShare, 0)} |`),
 ].join("\n");
 console.log(md);
 if (args.includes("--sources")) {
@@ -106,6 +115,26 @@ if (args.includes("--implied")) {
     const d = x.impliedDetail;
     console.log(`| ${x.t} | ${d.driver} | ${pct(d.g0)} (${pct(d.refG0)}) | ${pct(d.revCagr, 2)} (${pct(d.refRev, 2)}) | ${mio(d.cf0)} → ${mio(d.cfEnd)} | ${num(d.cfMult, 2)}× | ${d.note || pct(d.cfCagr, 2)} | ${x.impliedWhat} ${pct(x.implied, 2)} | ${pct(x.impliedRef, 2)} |`);
   }
+}
+if (args.includes("--capital")) {
+  const mio = (v) => num(v / 1e6), lt = (l) => (!l ? "–" : l.status === "ok" ? `${mio(l.val)} (${l.end})` : l.status === "stale" ? `veraltet: ${mio(l.lastVal)} (${l.end}), nicht verwendet` : "nicht gemeldet");
+  console.log("\n| Ticker | Schuldenstatus | Finanzschulden (Mio. $) | Operating Leases (Mio. $) | Finance Leases (Mio. $) | Rechenebene | D/E für Beta | FK-Anteil WACC | Steuersatz WACC | Reifephase: D/E Beta → Gewichte |");
+  console.log("|---|---|---|---|---|---|---|---|---|---|");
+  for (const x of rows) if (!x.error) console.log(`| ${x.t} | ${x.debtStatus}${!x.debtKnown && x.debtLast ? ` (zuletzt ${x.debtLast.tag} ${mio(x.debtLast.val)} am ${x.debtLast.end})` : ""} | ${x.debtKnown ? mio(x.debt) : `unbekannt${x.debt > 0 ? `, Obergrenze langfristig ${mio(x.debt)}` : ""}`} | ${lt(x.lease && x.lease.ol)} | ${lt(x.lease && x.lease.fl)}${x.flAdded > 0 ? ", addiert" : x.debtInclFl ? ", im Schulden-Tag" : ""} | ${x.level} | ${num(x.deBeta, 3)} | ${pct(x.wD)} | ${pct(x.taxWacc, 0)} | ${x.term ? `${num(x.term.deT, 3)} → ${num(x.term.deW ?? x.term.deT, 3)}` : "–"} |`);
+}
+if (args.includes("--confidence")) {
+  console.log("\n| Ticker | Konfidenz | Punkte | Abzüge | halbe Spannweite | Endwertanteil | Streuung | Abweichung innerer Wert/Multiples |");
+  console.log("|---|---|---|---|---|---|---|---|");
+  for (const x of rows) if (!x.error) { const c = x.confInputs || {}; console.log(`| ${x.t} | ${x.conf} | ${num(x.confScore, 2)} | ${x.confParts || "keine"} | ${pct(c.width, 0)} | ${pct(c.tvShare, 0)} | ${pct(c.spread, 0)} | ${pct(c.divergence, 0)} |`); }
+}
+if (args.includes("--sector")) for (const x of rows) if (!x.error) {
+  if (x.bank) {
+    console.log(`\n${x.t} – Residualgewinnmodell: ROE heute ${pct(x.bank.roe0)}, Ausschüttung inkl. Rückkäufen ${pct(x.bank.payout, 0)}, Buchwertwachstum ${pct(x.bank.gBook)} → 2.5 %, r ${pct(x.r)}`);
+    console.log("| ROE läuft auf | ROE danach | in 10 Jahren | in 20 Jahren |\n|---|---|---|---|");
+    for (const c of x.bank.cases) console.log(`| ${c.label} | ${pct(c.roeT)} | ${num(c.v10)} | ${num(c.v20)} |`);
+    if (x.bank.implied) console.log(`Eingepreist: ROE ${pct(x.bank.implied.roeImpl)} nach 10 Jahren (${pct(x.bank.implied.omega, 0)} der Überrendite); Eigenkapitalkosten bei halber Persistenz ${pct(x.bank.implied.rImpl)}`);
+  }
+  if (x.reit) console.log(`\n${x.t} – Dividendenmodell: Dividende/Aktie ${num(x.reit.dps, 2)}, Wachstum ${pct(x.reit.g0)} → ${pct(x.reit.gT)}, r ${pct(x.reit.r)}, Ausschüttung ${pct(x.reit.payout, 0)} des FFO (FFO-Status: ${x.reit.ffoStatus}); konstantes ewiges Wachstum im Kurs ${pct(x.reit.gPerp, 2)}`);
 }
 if (args.includes("--methods")) for (const x of rows) if (!x.error) console.log(`\n${x.t}: ${x.methods}`);
 const jp = opt("--json");

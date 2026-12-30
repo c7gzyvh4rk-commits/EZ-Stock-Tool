@@ -127,7 +127,8 @@ test("M1: Marge auf Eigenkapitalebene = (Vorsteuer − Zinserträge − at-equit
 
 test("M1: Firmen auf Eigenkapitalebene (PLTR, F) rechnen mit der Vorsteuer-Marge, der Steuersatz kommt erst im Pfad", () => {
   const eq = pathFirms.filter((t) => !R[t].val.assumptions.useFcff);
-  assert.deepEqual(eq.sort(), ["F", "PLTR"]);
+  // DECK kam mit Audit 2C (M9b) dazu: Schulden sind nicht gemeldet, „nicht gefunden“ gilt nicht mehr als 0
+  assert.deepEqual(eq.sort(), ["DECK", "F", "PLTR"]);
   const P = R.PLTR.val.assumptions.path, tt = R.PLTR.ttm;
   assert.equal(P.omLabel, "Vorsteuer-Marge");
   assert.ok(near(P.om0, tt.pretaxMarginTv, 1e-12));

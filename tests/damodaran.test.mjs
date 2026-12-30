@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { IND_FIELDS, parseBetas, parseErp, buildMapping, validateBetas, validateErp, validateMapping, readBlock, writeBlock } from "../tools/damodaran-lib.mjs";
+import { IND_FIELDS, parseBetas, parseErp, buildMapping, validateBetas, validateErp, validateMapping, parseLeases, validateLeases, readBlock, writeBlock } from "../tools/damodaran-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const html = fs.readFileSync(path.join(here, "..", "public", "index.html"), "utf8");
@@ -122,6 +122,29 @@ test("Branchenzuordnung: Ticker nur für US-Firmen, SIC-Code -> häufigste Branc
   assert.deepEqual(validateMapping(m, null).errors, []);
   // zu wenige Ticker -> harter Fehler
   assert.ok(buildMapping(rows.slice(0, 100), names).errors.length > 0);
+});
+
+function leaseRows({ n = 90, mutate } = {}) {
+  const rows = [["Date updated:", new Date(Date.UTC(2027, 0, 5))], [], ["Industry Name", "Number of firms", "Lease Expense/ Sales", "Total Debt without leases", "Total Debt with Leases", "Lease Debt as % of Total Debt"]];
+  for (let i = 0; i < n; i++) rows.push([`Industry ${i}`, 20, 0.02, 80, 100, 0.2]);
+  if (mutate) mutate(rows);
+  return rows;
+}
+test("Leasinganteile (Audit 2C, M9): Parser prüft den Anteil gegen die Schuldensummen; Fehler und Warnungen getrennt", () => {
+  const l = parseLeases(leaseRows()), betas = { asOf: "2027-01-05", industries: Array.from({ length: 90 }, (_, i) => [`Industry ${i}`]) };
+  assert.deepEqual(l.errors, []);
+  assert.equal(l.asOf, "2027-01-05");
+  assert.equal(l.share["Industry 3"], 0.2);
+  assert.deepEqual(validateLeases(l, betas, null), { errors: [], warnings: [] });
+  assert.ok(parseLeases(leaseRows({ mutate: (r) => { r[5][5] = 0.4; } })).errors.some((e) => e.includes("passt nicht")));
+  assert.ok(parseLeases(leaseRows({ mutate: (r) => { r[2][5] = "x"; } })).errors.length > 0);
+  assert.ok(validateLeases(parseLeases(leaseRows({ n: 40 })), betas, null).errors.length > 0);
+  assert.ok(validateLeases(l, { ...betas, asOf: "2027-02-01" }, null).warnings.some((w) => w.includes("weicht")));
+  assert.ok(validateLeases(l, betas, { asOf: "2028-01-05" }).errors.length > 0);
+  // Snapshot: jede Branche der Betas hat einen Leasinganteil desselben Datenstands
+  const snap = readBlock(html);
+  assert.equal(snap.leases.asOf, snap.betas.asOf);
+  for (const r of snap.betas.industries) assert.ok(snap.leases.share[r[0]] >= 0 && snap.leases.share[r[0]] <= 1, r[0]);
 });
 
 test("Snapshot-Block: Lesen/Schreiben, '</' wird maskiert, fehlender Block ist ein Fehler", () => {

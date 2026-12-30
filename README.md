@@ -84,10 +84,10 @@ Grundsatz: Probleme werden nur über **allgemeine Regeln** gelöst, nie über So
 
 | Typ | Regel | Bewertung über |
 |---|---|---|
-| **REIT** | SIC 6798 | P/FFO-Historie, Dividendenrendite-Historie, Gordon-Dividendenmodell |
-| **Finanzwert (bilanzintensiv)** | Bank, Versicherer, bilanzintensiver Broker/Finanzierer (siehe unten) | gerechtfertigtes KBV (ROE − g)/(r − g), KBV- und KGV-Historie |
+| **REIT** | SIC 6798 | zweistufiges Dividendenmodell (Wachstum läuft auf 2,5 % aus), P/FFO- und Dividendenrendite-Historie (siehe 3b.) |
+| **Finanzwert (bilanzintensiv)** | Bank, Versicherer, bilanzintensiver Broker/Finanzierer (siehe unten) | Residualgewinnmodell mit Persistenzszenarien, KBV- und KGV-Historie (siehe 3a.) |
 | **Unprofitabel** | TTM-Verlust ohne positiven FCF | Umsatz-DCF mit Zielmarge, EV/Umsatz-Historie |
-| **Zykliker** | zyklische Branche laut SIC und ≥ 1 statistisches Signal, sonst ≥ 2 Signale (Umsatzeinbruch ≥ 10 %, EBIT-Einbruch ≥ 40 %, Margen-Variationskoeffizient > 0,35) | DCF auf **normalisiertem** FCF (Median-Marge 10J, NOPAT-Pfad mit 10J-Median der operativen Marge), KGV auf Ø-EPS 10J (CAPE-Logik), EV/EBIT auf Median-Marge |
+| **Zykliker** | zyklische Branche laut SIC und ≥ 1 statistisches Signal, sonst ≥ 2 Signale (Umsatzeinbruch ≥ 10 %, EBIT-Einbruch ≥ 40 %, Margen-Variationskoeffizient > 0,35) | DCF auf **normalisiertem** FCF (Median-Marge 10J, NOPAT-Pfad mit 10J-Median der operativen Marge), KGV und EV/EBIT auf beiden Seiten gleich normalisiert (CAPE-Logik, siehe 5.) |
 | **Zyklisches Wachstum** | Zykliker mit Umsatz-CAGR ≥ 12 % über 3 **und** 5 Jahre | Umsatz-DCF mit Zielmarge zwischen aktueller und 5J-Median-Marge (symmetrische Regel, siehe 3.), normalisierte Multiples |
 | **Wachstum** | Umsatz-CAGR 3J ≥ 15 % oder 5J ≥ 12 % | Umsatz-DCF mit auslaufendem Wachstum und derselben Zielmarge-Regel, KGV-, FCF-Rendite- und EV/Umsatz-Historie |
 | **Qualität** | ROIC (Median 5J) > 15 %, stabile Marge, keine Verlustjahre | DCF auf FCF nach SBC, KGV-, EV/EBIT- und FCF-Rendite-Historie |
@@ -140,19 +140,34 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 
 - **Risikofreier Zins:** 10-jährige US-Staatsanleihe (FRED DGS10). Er passt zu Damodarans ERP, die auf dieselbe Laufzeit gerechnet ist. Weicht der aktuelle Zins um mehr als 0,75 Prozentpunkte vom T-Bond-Satz ab, den Damodaran für die ERP verwendet hat, erscheint ein Hinweis.
 - **Marktrisikoprämie (ERP):** Damodarans **implizite ERP** (T12m, monatlich). Sie kann im ⚙-Dialog manuell überschrieben werden; Fallback ist 5 %. Die Quelle wird angezeigt.
-- **Bottom-up-Beta** statt Regressionsbeta: Damodarans unverschuldetes, cash-bereinigtes Branchenbeta (US), neu verschuldet mit βL = βU × (1 + (1 − 25 %) × D/E) **zu Marktwerten**. D umfasst nur zinstragende Finanzschulden ohne operatives Leasing, weil die Miete schon im operativen Cashflow steckt. Bei Branchen mit weniger als 20 Firmen ist der Jahreswert verrauscht. Dort wird Damodarans 5-Jahres-Mittel des unverschuldeten Betas verwendet (Beispiel: „Oil/Gas (Integrated)“ mit 4 Firmen).
+- **Bottom-up-Beta** statt Regressionsbeta: Damodarans unverschuldetes, cash-bereinigtes Branchenbeta (US), neu verschuldet mit βL = βU × (1 + (1 − 25 %) × (D + L)/E) **zu Marktwerten**. L sind die Operating-Lease-Verbindlichkeiten: Damodaran entschuldet mit einem D/E einschließlich Leasing, also muss die Neuverschuldung dieselbe Größe verwenden. Leasing zählt nur hier, nicht im WACC-Gewicht und nicht in der Überleitung (siehe „Leasing“). Bei Branchen mit weniger als 20 Firmen ist der Jahreswert verrauscht. Dort wird Damodarans 5-Jahres-Mittel des unverschuldeten Betas verwendet (Beispiel: „Oil/Gas (Integrated)“ mit 4 Firmen).
   - Banken, Versicherer und REITs: verschuldetes Branchenbeta ohne Neuverschuldung (Damodaran-Praxis: Schulden sind dort Rohmaterial, nicht Finanzierung).
-  - Finanzierungstochter oder nur geschätzte Schulden: ebenfalls verschuldetes Branchenbeta ohne Neuverschuldung.
+  - Finanzierungstochter oder unbekannte Schulden: ebenfalls verschuldetes Branchenbeta ohne Neuverschuldung.
   - Branchenzuordnung: zuerst über den Ticker (Damodarans Firmenliste), dann über eine andere Aktiengattung, sonst über den SIC-Code (häufigste Branche aller US-Firmen mit gleichem 4-, 3- oder 2-stelligem SIC). Die Zuordnung wird angezeigt.
   - Ohne Branche: Regressionsbeta (5J monatlich, Blume-adjustiert), als Datenproblem markiert.
   - Regressionsbeta, Branchenbeta, verwendetes Beta und Datenstand werden immer angezeigt.
-- **WACC** mit Marktwert-Gewichten (Börsenwert der Aktienbasis, siehe oben). Fremdkapitalzins = Zinsaufwand (nach der Quellenreihenfolge oben)/Finanzschulden, begrenzt auf rf … rf + 4 %. Die Grenze fängt Datenrauschen ab (Zinsen und Schulden zu verschiedenen Stichtagen) und kappt nicht das Ergebnis.
+- **WACC** mit Marktwert-Gewichten (Börsenwert der Aktienbasis, siehe oben). Fremdkapitalzins = Zinsaufwand (nach der Quellenreihenfolge oben)/Finanzschulden, begrenzt auf rf … rf + 4 %. Die Grenze fängt Datenrauschen ab (Zinsen und Schulden zu verschiedenen Stichtagen) und kappt nicht das Ergebnis. Der **Steuervorteil der Zinsen** rechnet mit dem Grenzsteuersatz, nicht mit dem effektiven Satz (Audit 2C, M10; Damodaran: „Interest saves you taxes at the margin“). Nur das Zurückaddieren der gezahlten Zinsen zum heutigen Cashflow (FCFF) bleibt beim effektiven Satz, weil es die tatsächliche Steuerzahlung des Jahres umkehrt; der DCF-Pfad selbst rechnet über NOPAT.
+- **Leasing** (Audit 2C, M9). Gewählt ist Variante (a): *Operating Leases sind operativer Aufwand.* Nach ASC 842 steckt die Miete vollständig im EBIT und im operativen Cashflow, historische und heutige Zahlen bleiben vergleichbar, und die für eine volle Kapitalisierung nötigen Angaben (Leasingzins, neue Leasingverträge als Investition) fehlen in den SEC-Standarddaten oft. Variante (b), volle Kapitalisierung, ergibt bei konsistenten Annahmen denselben Eigenkapitalwert (synthetischer Test in `tests/audit-2c.test.mjs`). Quellen: Damodaran, *Dealing with Operating Leases in Valuation*; Koller/Goedhart/Wessels, *Valuation*, 7. Aufl.; ASC 842.
+
+  | Stelle | Operating Leases | Finance Leases |
+  |---|---|---|
+  | Neuverschuldung des Betas, aktuell und Reifephase | enthalten: (D + L)/E bzw. Branchen-D/E laut `betas.xls` (inkl. Leasing) | enthalten (in D) |
+  | WACC-Gewichte und Fremdkapitalkosten, aktuell und Reifephase | nicht enthalten; Reifephase: Branchen-D/E × (1 − Leasinganteil an den Branchenschulden aus `leaseeffect.xls`) | enthalten |
+  | operativer Cashflow | Miete mindert EBIT und Cashflow | nur der Zinsanteil; die Tilgung steht im Finanzierungs-Cashflow |
+  | Überleitung zum Eigenkapital | nur angezeigt („im Cashflow“), kein Abzug | als Finanzschuld abgezogen: im Schulden-Tag enthalten oder gesondert addiert, nie beides |
+
+  Leasingangaben gelten bis 380 Tage vor dem Bilanzstichtag (viele Firmen melden sie nur im 10-K). Ältere Werte (z. B. INTC, zuletzt Dezember 2021) werden **nicht verwendet**, sondern als Datenlücke ausgewiesen. Damodarans Spalte „Market Debt to Capital without leases“ wird nicht verwendet, weil sie Leasing teilweise noch enthält; der Leasinganteil („Lease Debt as % of Total Debt“) ist je Branche eindeutig. Fehlt er, bleibt das Branchen-D/E einschließlich Leasing und wird so gekennzeichnet.
+- **Schuldenstatus** (Audit 2C, M9b): Fehlende Schulden-Tags oder ein fehlender Zinsaufwand belegen **keine** Schuldenfreiheit und werden nie automatisch zu null.
+  - *Gemeldet:* mindestens ein Schulden-Tag zum Bilanzstichtag mit einem Wert über null.
+  - *Belegte Null:* Ein umfassender Schulden-Tag (langfristige Schulden ohne kurzfristigen Teil oder Gesamtschulden) meldet zum Bilanzstichtag ausdrücklich 0, und kein anderer Schulden-Tag widerspricht. Kein ausreichender Beleg sind: fehlende Tags, fehlender Zinsaufwand, eine Null nur für einen Teil (z. B. Commercial Paper) und eine Null aus einer älteren Bilanz.
+  - *Unbekannt:* sonst. Die Lücke steht als Vorbehalt in Hauptansicht, Risiken, Überleitung und Bericht (`--capital`) und kostet Konfidenz. Bewertet wird auf Eigenkapitalebene (Cashflow nach Zinsen, Eigenkapitalkosten); dort geht keine Schuldenhöhe ein. EV-Multiples entfallen.
+  - Die langfristigen Verbindlichkeiten bleiben nur als gekennzeichnete **Obergrenze** für die EV-Anzeige erhalten. Sie sind kein Schuldenmaß und wirken weder auf den inneren Wert noch auf das Urteil.
 - **Keine Kappung** der Eigenkapitalkosten oder des WACC mehr (früher 7–14 %). Außerhalb von 5–16 % erscheint ein Hinweis.
 
 ### 3. DCF mit Reifephase (Terminal-WACC)
 
 - Nur **Wachstumstypen** (Wachstum, zyklisches Wachstum, unprofitabel) gleiten in die Reifephase: Jahre 1–5 mit r, Jahre 6–10 linear auf rT, Endwert mit rT. Reife Typen behalten rT = r. So wird für bereits reife Unternehmen weder ein Rückgang noch ein Anstieg erzwungen.
-- **rT ist ein echter WACC:** rT = (1 − wD) × (rf + βT × ERP) + wD × rd × (1 − 25 %), mit Zielverschuldung = D/E der Branche (Damodaran). βT = 1 als Standard (konfigurierbar), alternativ das langfristige Branchenbeta (βU der Branche, neu verschuldet mit Branchen-D/E). Bei Bewertung auf Eigenkapitalebene ist rT = rf + βT × ERP. Je nach Ausgangslage kann rT unter **oder über** r liegen.
+- **rT ist ein echter WACC:** rT = (1 − wD) × (rf + βT × ERP) + wD × rd × (1 − 25 %), mit Zielverschuldung = D/E der Branche ohne Leasing (Damodaran, siehe „Leasing“). βT = 1 als Standard (konfigurierbar), alternativ das langfristige Branchenbeta (βU der Branche, neu verschuldet mit Branchen-D/E). Bei Bewertung auf Eigenkapitalebene ist rT = rf + βT × ERP. Je nach Ausgangslage kann rT unter **oder über** r liegen.
 - **Abzinsung** mit dem kumulierten Produkt der Jahresfaktoren ∏(1 + r_t). Bei konstantem Satz ergibt das exakt die klassische Formel (Regressionstest).
 - **Bewertungsstichtag und Konvention:** Alle Barwerte gelten zum **TTM-Ende** (Ende des letzten berichteten Quartals). Jahr 1 umfasst die zwölf Monate danach; sein Cashflow wird nachschüssig ein volles Jahr abgezinst, der Endwert am Ende von Jahr 10. Cash, Schulden und alle Posten der Überleitung stammen vom Bilanzstichtag (in den Fixtures gleich dem TTM-Ende). Anzeige (Kapitalkosten-Tabelle „Bewertungsstichtag“, Datenstand) und Bericht (`tools/report.mjs`, Spalten „Stichtag“ und „Kurs vom“) weisen TTM-Ende, Bilanzstichtag, Kursdatum und den Abstand aus. Der Wert wird **nicht** auf das Kursdatum fortgeschrieben, weil die Mittelzu- und -abflüsse zwischen TTM-Ende und Kursdatum (operativer Cashflow, Dividenden, Rückkäufe, neue Schulden) erst mit der nächsten Einreichung bekannt sind. Eine reine Aufzinsung ohne sie würde die Ausschüttungen der Zwischenzeit doppelt zählen (im Barwert und im Kurs bereits abgeflossen). Zur Größenordnung: Die reine Aufzinsung (1 + r)^Abstand läge in den Fixtures zwischen +0,9 % (INTU, 1 Monat) und +5,2 % (XOM, 8 Monate, älteste Einreichung); siehe `docs/vergleich-2026-12-korrektur-2b.md`.
 - **Schutzregel:** Nur der Terminal-Satz muss über dem ewigen Wachstum (2,5 %) liegen. Ist rT ≤ gT, gibt es keinen Endwert und damit **keinen DCF**. Der Satz wird nicht angehoben, und die Begründung steht auf der Seite. Liegt rT weniger als 2 Prozentpunkte über gT, erscheint eine deutliche Sensitivitätswarnung und die Konfidenz sinkt. Für den Satz der expliziten Phase gibt es keine Einschränkung.
@@ -176,6 +191,26 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 - **Margen-Normalisierung** (Audit 2B, M6) für Wachstum und zyklisches Wachstum: Zielmarge = aktuelle Marge + λ × (5J-Median − aktuelle Marge), im Hoch und im Tief gleich. λ = 0,5 als Standard, einstellbar im ⚙-Dialog (0 = aktuelle Marge fortschreiben, 1 = voll auf den Median). Vorher normalisierte zyklisches Wachstum im Hoch nur zur Hälfte, im Tief voll, und Wachstum nie unter die aktuelle Marge (max(aktuell, Median)). Begründung: Rentabilität kehrt zum Mittel zurück (Fama/French 2000, *Forecasting Profitability and Earnings*, J. Business 73(2): rund 38 % Annäherung pro Jahr im Partial-Adjustment-Modell, schneller unterhalb des Mittels und bei großem Abstand); langfristige Gewinnwachstumsraten sind kaum persistent (Chan/Karceski/Lakonishok 2003, *The Level and Persistence of Growth Rates*, J. Finance 58(2)). λ = 0,5 ist **keine geschätzte Basisrate**, sondern der bisher für zyklisches Wachstum im Hoch verwendete Anteil, jetzt symmetrisch. Die nichtlineare Rückkehr aus Fama/French wird nicht nachgebildet. Unprofitable: Zielmarge nach Steuern 30 % der Bruttomarge (5–25 %), mit dem Grenzsteuersatz vor Steuern umgerechnet.
 - **Endwert nach der Werttreiber-Formel:** Endwert = NOPAT im Jahr 11 × (1 − g/RONIC)/(rT − g) mit NOPAT₁₁ = Umsatz₁₀ × (1 + g) × Zielmarge × (1 − Grenzsteuersatz). Basis ist **RONIC = rT** (Rendite auf Neuinvestitionen = Kapitalkosten): Wachstum nach Jahr 10 schafft dann keinen zusätzlichen Wert, der Endwert ist NOPAT₁₁/rT. Auf Eigenkapitalebene ist die Marge (Vorsteuergewinn − Zinserträge − at-equity-Ergebnis, soweit der Buchwert addiert wird und der Vorsteuer-Tag es enthält)/Umsatz × (1 − Grenzsteuersatz). Beide Margen enthalten keine Erträge der Bestände, die die Überleitung addiert (Zinserträge auf Cash und Wertpapiere, at-equity-Ergebnis); wird das EBIT aus dem Vorsteuergewinn abgeleitet, fehlen dort die Zinserträge. Explizite Phase, Endwert und Überleitung behandeln die Bestände damit gleich. Ohne ermittelbare operative Marge gilt die bisherige Rechnung (Cashflow-Pfad, Endwert Cashflow × (1 + g)/(r − g)); deren implizite RONIC wird angezeigt.
 
+### 3a. Banken, Versicherer: Residualgewinnmodell mit Persistenzszenarien (Audit 2C, M4)
+
+Wert = Buchwert der Stammaktionäre + Σ (ROE_t − r) × Buchwert_{t−1}/(1 + r)^t + Endwert (Ohlson 1995; Penman 2013; Damodaran 2009, *Valuing Financial Service Firms*). Das frühere gerechtfertigte KBV (ROE − g)/(r − g) unterstellte, dass die heutige Überrendite ewig anhält. Wie lange Überrenditen halten, lässt sich nicht sicher vorhersagen. Deshalb gibt es keine einzelne Konvergenzannahme, sondern drei ausgewiesene Szenarien, die die Spanne bilden:
+
+| Szenario | ROE nach 10 Jahren und danach |
+|---|---|
+| Überrendite verschwindet | Eigenkapitalkosten r |
+| Basis: die Hälfte bleibt | r + 0,5 × (ROE − r) |
+| Überrendite bleibt dauerhaft | heutiger ROE (Median 5J) |
+
+- Bei einer Überrendite ist „verschwindet“ der pessimistische Fall, bei einer Unterrendite „bleibt“. Die Hälfte im Basisfall ist eine **dokumentierte Setzung**, keine geschätzte Basisrate. Die Tabelle „Persistenz“ zeigt zusätzlich eine Anpassung über 20 statt 10 Jahre.
+- **Wachstum und Ausschüttung passen zusammen:** Das Buchwertwachstum startet bei (1 − Ausschüttung inkl. Rückkäufen, Summe der letzten 5 Jahre) × ROE und läuft auf dasselbe ewige Wachstum von 2,5 % wie in allen Modellen; danach ist die Ausschüttungsquote 1 − g/ROE. Der Barwert der so entstehenden Ausschüttungen ergibt denselben Wert (Kontrollrechnung im Test). Wird negativ ausgeschüttet (Kapitalbedarf), erscheint ein Hinweis.
+- **Rückrechnung:** dasselbe Modell rückwärts nach dem ROE, der nach 10 Jahren bleiben muss, ausgedrückt auch als Anteil der heutigen Überrendite (Persistenz), dazu die impliziten Eigenkapitalkosten bei der Persistenz des Basisszenarios. Liegt das Markt-KBV außerhalb der Modellgrenzen 0,3–4, gibt es keine Rückrechnung.
+
+### 3b. REITs: zweistufiges Dividendenmodell (Audit 2C, M3)
+
+- Die gezahlte Dividende wächst zunächst mit dem FFO je Aktie (CAGR 5J, begrenzt auf −2 … 12 %), das Wachstum läuft über 10 Jahre linear auf 2,5 % aus; Endwert = Dividende₁₁/(r − 2,5 %). Das ewige Wachstum ist damit nie höher als in den anderen Modellen. Vorher galt das (gekürzte) FFO-Wachstum ewig.
+- **Rückrechnung:** dasselbe Modell nach dem Startwachstum der Dividende. Zur Orientierung steht dabei das konstante ewige Wachstum, das der Kurs im einstufigen Modell voraussetzt.
+- **FFO nach Nareit:** Gewinn der Stammaktionäre + Abschreibungen − Veräußerungsgewinne aus Immobilien + Wertminderungen auf Immobilien. Fehlen die Tags für die beiden letzten Posten, wird ohne sie gerechnet, der FFO heißt „näherungsweise“, und die Konfidenz sinkt. In der Fixture von O fehlen beide Tags; zudem enthalten die Abschreibungen auch solche auf Nicht-Immobilien. AFFO und verwässernde Kapitalerhöhungen werden nicht modelliert.
+
 ### 4. Sensitivität, Reverse-DCF, Reverse-WACC
 
 - **Sensitivität A:** r und rT parallel −2 … +2 Prozentpunkte × pessimistisches/Basis-/optimistisches Szenario, dazu eine Zeile „ohne Reifephase (rT = r)“. Zellen mit rT ≤ gT zeigen „n. d.“, knappe Zellen ⚠.
@@ -187,13 +222,29 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
 
 ### 5. Urteil und relative Bewertung
 
-- **Innerer Wert** (DCF, gerechtfertigtes KBV, Dividendenmodell) und **relative Bewertung** (eigene historische Multiples: 25./50./75. Perzentil der letzten bis zu 10 Geschäftsjahresenden) werden getrennt berechnet. Das Urteil folgt dem inneren Wert: Kurs unter der Spanne → günstig (≤ 85 % der Untergrenze: deutlich günstig), in der Spanne → fair, darüber → teuer (> 115 % der Obergrenze: deutlich teuer). Die Multiples sind Kontext; sie setzen voraus, dass die frühere Bewertungsprämie weiter gilt.
+- **Innerer Wert** (DCF, Residualgewinnmodell, Dividendenmodell) und **relative Bewertung** (eigene historische Multiples: 25./50./75. Perzentil der letzten bis zu 10 Geschäftsjahresenden) werden getrennt berechnet. Das Urteil folgt dem inneren Wert: Kurs unter der Spanne → günstig (≤ 85 % der Untergrenze: deutlich günstig), in der Spanne → fair, darüber → teuer (> 115 % der Obergrenze: deutlich teuer). Die Multiples sind Kontext; sie setzen voraus, dass die frühere Bewertungsprämie weiter gilt.
+- **KGV und EV/EBIT, beide Seiten gleich normalisiert** (Audit 2C, M5): Das Multiple wird nie auf einer anderen Gewinngröße gebildet als der, auf die es angewendet wird.
+  - *Zykliker:* historisch Kurs/Ø-EPS der bis zu 10 Jahre bis zum jeweiligen Stichtag, heute × Ø-EPS (Campbell/Shiller 1998). EV/EBIT mit normalisiertem EBIT = Median-Marge derselben Jahre × Mittel aus Umsatz und 5J-Ø-Umsatz. *Zyklisches Wachstum:* Median-Marge der letzten 5 Jahre × Umsatz des Jahres. *Übrige:* Stichtagsgewinn × TTM-Gewinn.
+  - Ein Stichtag zählt ab 5 Jahren im Fenster (die SEC-Daten beginnen um 2009, volle 10 Jahre gibt es nur für die jüngsten Stichtage). Bei weniger als 4 solchen Stichtagen gilt auf beiden Seiten der Stichtagswert, mit Hinweis.
+  - *Verlustjahre zählen mit:* Quartile werden auf den Renditen (Gewinn/Kurs, EBIT/EV, auch negativ) gebildet und erst dann in Multiples umgerechnet (KGV begrenzt auf 5–60, EV/EBIT auf 4–50). Ist schon der Median ≤ 0, entfällt die Methode.
 - **Strukturbruch:** Liegt der Umsatz heute beim ≥ 3-fachen (oder ≤ einem Drittel) des Medians der Vergleichsjahre oder weicht die operative Marge um mehr als 15 Prozentpunkte vom Median ab, gelten die historischen Multiples als **eingeschränkt vergleichbar**. Sie erzeugen dann kein „Widersprüchlich“ mehr und fließen nicht in die Streuungs-Konfidenz ein. Pauschale Abschläge gibt es nicht. Die Schwellen sind Offenlegungsschwellen: Ab dieser Größenordnung beschreiben die alten Multiples ein anderes Unternehmen.
 - **Hauptansicht:** nur Urteil mit Abstand zum Basiswert und Spanne, die eingepreiste Erwartung in einem Satz und der wichtigste Vorbehalt. Rangfolge der Vorbehalte: Blocker > kein Endwert > Datenlücke > knapper Abstand rT − gT > Widerspruch bzw. Strukturbruch > Endwertanteil über 80 %. Alles andere (Kursverlauf, Kennzahlen, Risiken und Chancen, Rechenweg, Historie, Datenstand) ist aufklappbar.
 - **Widersprüchlich** lautet das Urteil nur, wenn innerer Wert und vergleichbare Multiples in entgegengesetzte Richtungen zeigen.
-- **Konfidenz:** Heuristik aus 3 Punkten abzüglich fester Abzüge für Datenhinweise, Methodenstreuung, Verlustphase, unsichere Schulden- oder Wertpapierangaben, fehlenden inneren Wert, knappen Abstand rT − gT, Capex-Lücken, geschätzten oder fehlenden Zinsaufwand und eine nur genäherte Aktienbasis (hoch ≥ 2,5, mittel ≥ 1,5); bei Blockern (siehe oben) immer „niedrig“. Die Abzüge stehen im Tooltip. **Die Konfidenz ist keine Trefferwahrscheinlichkeit.** Sie wurde nicht an historischen Kursverläufen geprüft; auch „hoch“ sagt nur, dass Daten und Methoden konsistent sind, nicht, dass das Urteil eintrifft.
-- **Urteil:** „Fair bewertet“ heißt, der Kurs liegt zwischen pessimistischem und optimistischem Szenario, nicht am Basiswert. „Günstig“/„Teuer“ = bis 15 % unter/über dieser Spanne, „deutlich“ = weiter entfernt. Unter dem Urteil stehen deshalb immer Abstand zum Basiswert und Spanne (z. B. TDG: „Kurs 13 % über dem Basiswert von $1.077, Spanne $517–$1.553“).
-- **Rückrechnung bei Banken:** dasselbe Modell wie der Wert (gerechtfertigtes KBV) rückwärts: eingepreister dauerhafter ROE = g + KBV · (r − g) bei unveränderten Eigenkapitalkosten, und die impliziten Eigenkapitalkosten bei ROE = 5-Jahres-Median (numerisch, weil g = min(3 %, r − 2 %) von r abhängt). Liegt das Markt-KBV außerhalb der Modellgrenzen 0,3–4, gibt es keine Rückrechnung („außerhalb des Modellbereichs“).
+- **Konfidenz** (Audit 2C, M7): Heuristik aus 3 Punkten abzüglich Abzügen nach **Wesentlichkeit**, nicht nach der Zahl der Hinweise; hoch ≥ 2,5, mittel ≥ 1,5; bei Blockern immer „niedrig“. Die Abzüge steigen stetig (linear zwischen zwei Schwellen), damit kleine Änderungen keine Stufe überspringen. Tooltip, Datenstand und Bericht (`--confidence`) zeigen jeden Abzug.
+
+  | Abzug | Messgröße | kein Abzug bis | voller Abzug ab | höchstens |
+  |---|---|---|---|---|
+  | Spannweite der Szenarien | halbe Spanne/Basiswert | 20 % | 60 % | 1 |
+  | Endwertanteil | Barwert des Endwerts/Wert | 50 % | 90 % | 0,5 |
+  | Methodenstreuung | größerer Wert aus Streuung und Abweichung innerer Wert/Multiples | 10 % | 50 % | 1 (nur eingeschränkt vergleichbare Multiples: mindestens 0,5) |
+  | veraltete oder fehlende Beträge (Wertpapiere, Ansprüche, Zinserträge, SBC) | Betrag/Börsenwert (SBC: /Cashflow) | 2 % | 20 % | 1 |
+  | Finanzschulden unbekannt | Obergrenze (alle Verbindlichkeiten außer Operating Leases)/(Börsenwert + Obergrenze) | 2 % (Sockel 0,25) | 30 % | 1 |
+  | Leasingverbindlichkeit veraltet | letzter Wert/Börsenwert | 2 % | 20 % | 0,25 |
+
+  Feste Abzüge: Zinsaufwand geschätzt 0,5 / annualisiert 0,75 / fehlt trotz Schulden 1; Vorsteuergewinn aus Prüfwert 0,25; Aktienbasis genähert 0,25 / unsicher 0,5; Capex der Basis geschätzt oder unbekannt 0,5–1, nur einzelne Vorjahre anteilig bis 0,5; Verlustphase 1; kein innerer Wert 0,5; nur eine Methode 0,5; knapper Abstand rT − gT 0,5; weniger als 6 Geschäftsjahre 0,5; Standardwerte für Zins oder Beta je 0,5, für die ERP 0,25; keine Branche 0,5, Branche nur über SIC 0,25; Splits heuristisch 0,25; neue Quartalszahlen fehlen 0,25; veraltete SEC-Daten 0,25 je Quartal bis 1; FFO-Näherung 0,25. Hinweise ohne Wertwirkung (z. B. korrigierte Größenordnung der Aktienzahl) kosten nichts.
+
+  Alle Schwellen sind Setzungen. **Die Konfidenz ist keine Trefferwahrscheinlichkeit** und wurde nicht an Börsenkursen kalibriert; auch „hoch“ sagt nur, dass Daten, Methoden und Spanne wenig Unsicherheit zeigen, nicht, dass das Urteil eintrifft.
+- **Urteil:** „Fair bewertet“ heißt, der Kurs liegt zwischen pessimistischem und optimistischem Szenario, nicht am Basiswert. „Günstig“/„Teuer“ = bis 15 % unter/über dieser Spanne, „deutlich“ = weiter entfernt. Direkt neben dem Urteil steht deshalb die Lage zum Basiswert (z. B. TDG: „Fair bewertet · Kurs 23 % über Basiswert“), darunter Basiswert und Spanne.
 - **Größen-Check:** nur, wenn der Reverse-DCF eine 10-Jahres-Umsatz-CAGR liefert (gleiche Messgröße und Laufzeit). Er ist eine Faustregel (> 10 % p.a. bei > 50 Mrd. $ Umsatz), im Tool nicht mit Basisraten belegt.
 
 ### 6. Kennzahlen (Auswahl, mit Evidenz)
@@ -221,7 +272,7 @@ Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat
 
 - Jahreswerte werden über die **Periodendauer** (340–390 Tage) erkannt, nicht über das unzuverlässige `fy`-Feld der SEC.
 - **TTM** = letztes Geschäftsjahr + laufendes YTD − YTD des Vorjahres.
-- Je Kennzahl gibt es eine Liste von US-GAAP-Tags. Aktuelle Tags haben Vorrang, ältere füllen Lücken. Fehlende Capex werden über die Capex-Quote geschätzt (mit Angabe der betroffenen Jahre), fehlende Schulden-Tags konservativ über langfristige Verbindlichkeiten genähert. Beides wird auf der Seite angezeigt.
+- Je Kennzahl gibt es eine Liste von US-GAAP-Tags. Aktuelle Tags haben Vorrang, ältere füllen Lücken. Fehlende Capex werden über die Capex-Quote geschätzt (mit Angabe der betroffenen Jahre), fehlende Schulden-Tags gelten als Datenlücke (Schuldenstatus, siehe 2.). Beides wird auf der Seite angezeigt.
 - **Nicht mehr gemeldete Wertpapiere** (Tag endet 200–730 Tage vor dem Bilanzstichtag): Der Basisfall rechnet ohne sie, weil ihr Bestand unbekannt ist. Der letzte bekannte Wert erscheint nur als gekennzeichnetes **Alternativszenario** („falls Bestand unverändert: + x $ je Aktie“), ausdrücklich nicht als Ober- oder Untergrenze. EV-Kennzahlen werden als „eingeschränkt“ markiert, die Konfidenz sinkt.
 - **Aktualität:** Aus den SEC-Submissions wird geprüft, ob nach dem letzten 10-Q/10-K schon neue Quartalszahlen per 8-K (Item 2.02) veröffentlicht wurden oder ob die geladenen XBRL-Daten älter sind als der letzte Bericht. Dann erscheint ein Warnhinweis.
 - Aktiensplits werden je Wert über das Einreichungsdatum und die Split-Historie von Yahoo bereinigt.
@@ -234,6 +285,7 @@ Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat
 | Kurse | Yahoo Chart-API, Fallback Stooq (live) | bei jedem Abruf |
 | Risikofreier Zins | FRED DGS10, Fallback Yahoo ^TNX (live) | bei jedem Abruf |
 | Branchen-Betas (US) | Damodaran `betas.xls` | jährlich (Januar) |
+| Leasinganteil an den Branchenschulden (US) | Damodaran `leaseeffect.xls` | jährlich mit den Betas |
 | Implizite ERP | Damodaran `ERPbymonth.xlsx` | monatlich |
 | Branchenzuordnung | Damodaran `indname.xlsx` (Ticker, SIC) | jährlich mit den Betas |
 
@@ -244,7 +296,7 @@ Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" typ
 - **Harte Fehler** (fehlende Spalten oder Pflichtzeilen, nicht numerische Werte, < 80 Branchen, älterer Datenstand, ERP ≤ 0 % oder ≥ 20 %) → der betroffene Teil wird nicht übernommen, der letzte gültige Snapshot bleibt, und der Lauf schlägt fehl (GitHub benachrichtigt).
 - **Auffälligkeiten** (ungewöhnliche, aber ökonomisch mögliche Werte: Beta außerhalb 0,2–3, D/E > 5, ERP außerhalb 2–9 %, ERP-Sprung > 1,5 Prozentpunkte, starke Änderung der Branchenzahl) → Übernahme mit Warnung im Log, im Snapshot und auf der Seite.
 - Betas und Zuordnung werden nur bei neuem Datenstand übernommen; die ERP monatlich.
-- **Historie für Backtests:** `data/damodaran/history/erp-JJJJ-MM.json` (inkl. ganzer Monatsreihe) und `betas-JJJJ-MM.json`.
+- **Historie für Backtests:** `data/damodaran/history/erp-JJJJ-MM.json` (inkl. ganzer Monatsreihe), `betas-JJJJ-MM.json` und `leases-JJJJ-MM.json`.
 - Zeitgesteuerte Actions laufen nur auf dem Default-Branch, also erst nach dem Merge. Ein Commit der Action dort löst auch das Cloudflare-Deployment aus.
 
 ## Grenzen
@@ -256,11 +308,13 @@ Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" typ
 - **Ticker-Zuordnung der SEC:** Nach Umstrukturierungen kann `company_tickers.json` einen Ticker einer neuen Holding-CIK ohne Historie zuordnen. Beispiel Dez. 2026: XOM zeigt auf eine neue CIK mit nur wenigen Werten; die Historie liegt unter CIK 34088. Die App lädt dann die kurze Historie. Die Test-Fixture nutzt die alte CIK (`node tools/make-fixture.mjs XOM=34088`).
 - Damodarans Branchenwerte sind US-Durchschnitte. Eine Firma, die nicht zum Durchschnitt ihrer Branche passt, wird über die eigene Verschuldung, aber nicht über ihr Geschäftsrisiko angepasst. Bei Banken (verschuldetes Beta) wird das 5-Jahres-Mittel für kleine Branchen nicht verwendet, weil Damodaran es nur unverschuldet ausweist.
 - **DCF-Methodik (Audit 2B):** NOPAT auf EBIT-Basis, Akquisitionen nicht als Reinvestition (siehe 3.). Die Margen-Normalisierung λ ist eine dokumentierte Annahme, keine aus Originaldaten geschätzte Basisrate. Der Grenzsteuersatz ist Damodarans US-Satz für alle Firmen, auch mit hohem Auslandsanteil. Der Bewertungsstichtag ist das TTM-Ende; der Abstand zum Kursdatum (in den Fixtures 1–8 Monate) wird ausgewiesen, aber nicht fortgeschrieben.
+- **Sektormodelle und Konfidenz (Audit 2C):** Die Persistenz der Überrendite (Basis 50 % nach 10 Jahren), die Konfidenzschwellen und die Mindestlänge der Zyklikerfenster sind dokumentierte Setzungen ohne empirische Kalibrierung. Historisch normalisierte Multiples beruhen in den Fixtures auf 7 Stichtagen mit Fenstern von 5 bis 10 Jahren. Die FCF-Rendite-Historie berücksichtigt Jahre mit negativem FCF weiterhin nicht. Beim FFO fehlen in den Fixtures die Nareit-Bereinigungen.
 - Yahoos inoffizielle Chart-API kann sich ändern. Stooq ist als Kurs-Fallback eingebaut, verlangt aber teils eine Browser-Prüfung.
 
 ## Nächste Schritte
 
 - **Basisraten in den Annahmen**, nicht nur als Hinweis: Mauboussin & Callahan, [„Bayes and Base Rates 2.0“](https://www.morganstanley.com/im/en-gb/institutional-investor/insights/consilient-observer/bayes-and-base-rates-2.html) (Consilient Observer, 13.05.2026). Startwachstum und Margenpfad an Verteilungen nach Größe und Branche ausrichten. Nominal und real trennen. 10-Jahres-CAGRs nicht als Startwachstum verwenden. Vergleiche nur bei gleicher Messgröße und Laufzeit (z. B. eingepreiste 10J-Umsatz-CAGR gegen die 10J-Umsatz-Basisrate derselben Größenklasse). Die Website der Quelle lässt automatisierte Abrufe nicht zu; die Zahlen müssen aus dem PDF übernommen werden. Bis dahin ist der Größen-Check eine gekennzeichnete Faustregel ohne Zahlenangabe.
+- **Nareit-Bereinigung für O** nachladen (`node tools/make-fixture.mjs --add-tags` mit `SEC_UA`), damit FFO, Wachstum und P/FFO ohne Näherung rechnen.
 - **At-equity-Beteiligungen ohne gemeldete Ausschüttungen** (z. B. KO, XOM) bewerten statt nur anzeigen.
 - **ROIC** auf das konsolidierte Kapital (inkl. Minderheiten) beziehen, passend zum konsolidierten NOPAT.
 - **Sondereffekte in der TTM-Marge** erkennen (z. B. einmalige Steuererträge), bevor sie in die Endwert-Marge eingehen.
@@ -282,6 +336,7 @@ Die Tests laufen ohne Netz:
 - `tests/damodaran.test.mjs` prüft Parser und Validierung der Damodaran-Dateien mit synthetischen Tabellen.
 - `tests/worker.test.mjs` prüft die SEC-Grenze ohne Netzwerk: gleitendes Fenster (30 gleichzeitige Anfragen nach Ruhephase und Dauerlast: nie mehr als 10 je 1.000 ms), 429/Retry-After, Fail-closed (fehlendes Binding, DO-Fehler, fehlerhafte Antwort → 503 ohne SEC-Abruf), den Dev-Weg, Herkunftsprüfung (auch `Origin: null`) und Host-Allowlist.
 - `tests/audit-2b.test.mjs` prüft die DCF-Methodik aus Audit 2B: Grenzsteuersatz mit Quelle und Rückfall (M1), Cashflow = NOPAT − Reinvestition ohne Sprung zum Endwert (M2), symmetrische Margen-Normalisierung mit einstellbarem λ (M6) sowie Bewertungsstichtag und Abzinsungskonvention (M8).
+- `tests/audit-2c.test.mjs` prüft Audit 2C: Darstellung der Rückrechnung (Umsatz/Cashflow, Reverse-WACC), REIT- und Bankenmodell samt Rundreise auf 0,1 % (M3, M4), gleich normalisierte Multiples und Verlustjahre (M5), Konfidenz nach Wesentlichkeit (M7), Leasing einmal erfasst und Äquivalenz beider Varianten (M9), Schuldenstatus (M9b) und Steuersatz im WACC (M10).
 - `tests/audit-regression.test.mjs` überführt die Nachweistests des Audits (Stand f05f7af) in Regressionstests mit umgekehrter Aussage (F1, F1b, F2, F3, F4, T1, T2) und prüft die Rundreisen Reverse-DCF, Reverse-WACC und Banken-Rückrechnung für alle DCF-Firmen auf 0,1 %.
 
 Werkzeuge:
@@ -293,9 +348,13 @@ node tools/make-fixture.mjs --add-tags --from <ordner>   # dasselbe offline aus 
 node tools/report.mjs                           # Bewertungsübersicht aller Fixtures
 node tools/report.mjs --html alt.html           # dieselbe Übersicht mit einem älteren Stand der Engine
 node tools/report.mjs --dcf                     # zusätzlich DCF-Pfad: Margen, Steuersatz, Reinvestition, Übergang zum Endwert
+node tools/report.mjs --implied                 # zusätzlich eingepreiste Erwartung: Größe, Umsatz- und Cashflow-Wachstum
+node tools/report.mjs --capital                 # zusätzlich Schuldenstatus, Leasing, Verschuldung für Beta und WACC
+node tools/report.mjs --confidence              # zusätzlich Konfidenzpunkte mit allen Abzügen
+node tools/report.mjs --sector                  # zusätzlich Banken-Persistenzszenarien und REIT-Dividendenmodell
 ```
 
-`docs/vergleich-2026-12-korrektur-2b.md` zeigt die Wirkung der DCF-Methodik aus Audit 2B (Grenzsteuersatz, NOPAT-Pfad, Margen-Normalisierung, Stichtag), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
+`docs/vergleich-2026-12-korrektur-2c.md` zeigt die Wirkung von Audit 2C (Banken, REITs, Zykliker-Multiples, Konfidenz, Leasing, Schuldenstatus, Steuersatz im WACC), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2b.md` zeigt die Wirkung der DCF-Methodik aus Audit 2B (Grenzsteuersatz, NOPAT-Pfad, Margen-Normalisierung, Stichtag), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
 
 ```
 public/index.html            Die komplette App (UI + Engine + Damodaran-Snapshot), eine Datei

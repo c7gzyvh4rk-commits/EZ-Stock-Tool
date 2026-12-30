@@ -384,7 +384,10 @@ test("Bottom-up-Beta: unverschuldetes Branchenbeta, neu verschuldet zu Marktwert
   assert.equal(a.industry.name, "Beverage (Soft)");
   const de = r.ttm.debt / r.val.mcap;
   assert.ok(near(a.de, de, 1e-12));
-  assert.ok(near(a.beta, a.industry.buUse * (1 + (1 - a.tM) * de), 1e-12));
+  // Neuverschuldung mit (D + L)/E inkl. Operating Leases (Audit 2C, M9), passend zu Damodarans Entschuldung; WACC-Gewicht nur D
+  assert.ok(near(a.deBeta, (r.ttm.debt + r.ttm.lease.ol.val) / r.val.mcap, 1e-12));
+  assert.ok(near(a.wD, r.ttm.debt / (r.ttm.debt + r.val.mcap), 1e-12));
+  assert.ok(near(a.beta, a.industry.buUse * (1 + (1 - a.tM) * a.deBeta), 1e-12));
   assert.ok(near(a.re, a.rf + a.beta * a.erp, 1e-12));
   assert.ok(near(a.r, (1 - a.wD) * a.re + a.wD * a.rd * (1 - a.t), 1e-12));
   // Regressionsbeta bleibt sichtbar, wird aber nicht verwendet
@@ -461,7 +464,9 @@ test("Reifephase: reife Typen behalten ihren Satz, Wachstumstypen gleiten auf ei
   assert.equal(T.mode, "market");
   assert.equal(T.betaT, 1);
   assert.ok(near(T.deT, a.industry.de, 1e-12));
-  assert.ok(near(T.wDT, T.deT / (1 + T.deT), 1e-12));
+  // Gewichte ohne Leasing (Audit 2C, M9): D/E der Branche × (1 − Leasinganteil an den Schulden)
+  assert.ok(near(T.deW, a.industry.de * (1 - a.industry.leaseShare), 1e-12));
+  assert.ok(near(T.wDT, T.deW / (1 + T.deW), 1e-12));
   assert.ok(near(T.reT, a.rf + a.erp, 1e-12));
   // echter WACC aus EK- und FK-Kosten, nicht nur CAPM
   assert.ok(near(a.rT, (1 - T.wDT) * T.reT + T.wDT * T.rdT * (1 - T.tT), 1e-12));
@@ -562,28 +567,30 @@ test("JPM: Buchwert je Stammaktie = (Eigenkapital − Vorzugsaktien zum Bilanzbu
   assert.ok(near(y.roe, y.netIncomeCommon / ((p.equityCommon + y.equityCommon) / 2), 1e-12));
 });
 
-test("Banken-Rückrechnung = gerechtfertigtes KBV rückwärts (JPM-Rundreise)", () => {
-  const r = run("JPM"), im = r.val.implied, a = r.val.assumptions;
-  const gOf = (rr) => Math.min(0.03, rr - 0.02);
+// Audit 2C (M4): Residualgewinnmodell mit Persistenzszenarien statt gerechtfertigtem KBV mit ewiger Überrendite; g = gT statt min(3 %, r − 2 %)
+test("Banken-Rückrechnung = Residualgewinnmodell rückwärts (JPM-Rundreise)", () => {
+  const r = run("JPM"), im = r.val.implied, a = r.val.assumptions, B = a.bank;
+  const pb = (roeT, rr) => Engine.residualIncome({ b0: 1, roe0: im.roe5, roeT, r: rr, g0: B.gBook, gT: im.g }, im.N).pv;
   assert.equal(im.kind, "pb");
   assert.ok(im.inRange);
   assert.equal(im.cagr, undefined, "kein Gewinn-DCF im Reverse-Teil");
   assert.ok(!im.bigCo);
   assert.ok(near(im.pb, r.price / a.bvps, 1e-9), "Markt-KBV auf den Buchwert der Stammaktionäre");
-  assert.ok(near(im.r, r.val.r, 1e-12) && near(im.g, gOf(im.r), 1e-12));
+  assert.ok(near(im.r, r.val.r, 1e-12) && im.g === Engine.G_TERMINAL);
   // vorwärts eingesetzt ergibt der eingepreiste ROE genau das Markt-KBV
-  assert.ok(near((im.roeImpl - im.g) / (im.r - im.g), im.pb, 1e-9));
-  // implizite Eigenkapitalkosten: g hängt von r ab, deshalb numerisch gelöst
-  const gi = gOf(im.rImpl);
-  assert.ok(near((im.roe5 - gi) / (im.rImpl - gi), im.pb, 1e-6));
-  // Rundreise über den Kurs: Kurs = Basiswert des KBV-Modells -> ROE = 5J-Median und r = Modell-r
+  assert.ok(near(pb(im.roeImpl, im.r), im.pb, 1e-6));
+  assert.ok(near(im.omega, (im.roeImpl - im.r) / (im.roe5 - im.r), 1e-12));
+  // implizite Eigenkapitalkosten bei der Persistenz des Basisszenarios (ROE_T hängt von r ab, deshalb numerisch gelöst)
+  assert.ok(near(pb(im.rImpl + im.refOmega * (im.roe5 - im.rImpl), im.rImpl), im.pb, 1e-6));
+  // Rundreise über den Kurs: Kurs = Basiswert des Modells -> eingepreister ROE = Basisszenario und r = Modell-r
   const mid = r.val.methods.find((m) => m.key === "pbJust").mid;
   const r2 = runWith("JPM", { price: mid }), im2 = r2.val.implied;
   assert.ok(im2.inRange);
-  assert.ok(near(im2.roeImpl, im2.roe5, 1e-6));
+  assert.ok(near(im2.roeImpl, im2.ref, 1e-6));
+  assert.ok(near(im2.omega, 0.5, 1e-5));
   assert.ok(near(im2.rImpl, im2.r, 1e-6));
-  // Chance/Risiko nur bei > 3 Pp. Abstand zum 5J-Median
-  const gap = im.roeImpl - im.roe5;
+  // Chance/Risiko nur bei > 3 Pp. Abstand zum Basisszenario desselben Modells
+  const gap = im.roeImpl - im.ref;
   const hasRisk = r.rc.risks.some((x) => x.title === "Hohe Erwartungen eingepreist");
   const hasChance = r.rc.chances.some((x) => x.title === "Niedrige Erwartungen eingepreist");
   assert.equal(hasRisk, gap > 0.03);
@@ -612,8 +619,8 @@ test("Urteil nennt Abstand zum Basiswert und Spanne (TDG nach F1-Korrektur: „F
   assert.ok(near(vd.dist.rel, r.price / I.mid - 1, 1e-12));
   assert.ok(vd.dist.rel > 0 && vd.dist.rel < 0.3, `Abstand ${vd.dist.rel}`);
   assert.match(vd.dist.text, /^Kurs \d+ % über dem Basiswert von \$[\d.]+, Spanne \$[\d.]+–\$[\d.]+$/);
-  const jpm = run("JPM").val.verdict;
-  assert.match(jpm.dist.text, /unter dem Basiswert/);
+  // „unter dem Basiswert“ an INTU (JPM liegt seit dem Residualgewinnmodell, Audit 2C M4, über dem Basiswert)
+  assert.match(run("INTU").val.verdict.dist.text, /unter dem Basiswert/);
   // Blocker: kein Abstand ausweisen
   assert.ok(run("F").val.verdict.unreliable);
 });
@@ -818,7 +825,11 @@ test("Leasingverbindlichkeiten zählen nicht als Finanzschulden (Miete steckt im
   const r = runWith("KO", { facts: f });
   assert.equal(r.ttm.debt, base.ttm.debt);
   assert.equal(r.val.assumptions.D, base.val.assumptions.D);
-  assert.ok(near(r.val.intrinsic.mid, base.val.intrinsic.mid, 1e-9));
+  assert.equal(r.val.assumptions.wD, base.val.assumptions.wD);
+  assert.equal(r.val.assumptions.bridge, base.val.assumptions.bridge);
+  // Seit Audit 2C (M9) hebeln Operating Leases das Beta: höhere Eigenkapitalkosten, sonst keine Wirkung
+  assert.ok(r.val.assumptions.beta > base.val.assumptions.beta);
+  assert.ok(r.val.intrinsic.mid < base.val.intrinsic.mid);
 });
 
 test("Beteiligungen werden nicht zum DCF-Wert addiert (nur Hinweis), Holding-Regel greift bei hohem Anteil", () => {
@@ -842,7 +853,8 @@ test("Wertpapiere (AAPL): langfristige Anleihen zählen zur Liquidität, nicht z
   const r = run("AAPL");
   assert.ok(near(r.ttm.ltSec, 80.21e9, 0.01e9), "MarketableSecuritiesNoncurrent übernommen");
   assert.equal(r.ttm.ltSecUsed, r.ttm.ltSec);
-  assert.ok(near(r.ttm.netDebt, -56.8e9, 0.1e9), "Nettoliquidität statt Nettoschulden");
+  // −56,8 Mrd. $ zuzüglich 1,46 Mrd. $ Finance Leases (seit Audit 2C, M9, Finanzschuld)
+  assert.ok(near(r.ttm.netDebt, -55.3e9, 0.1e9), "Nettoliquidität statt Nettoschulden");
   assert.ok(!r.cls.holding);
   // Regression: Nach der früheren Regel hätten die Anleihen allein 2018–2024 die Holding-Sperre ausgelöst
   const sicI = Engine.sicInfo(r.sic);
@@ -1041,8 +1053,8 @@ test("Hauptansicht: wichtigster Vorbehalt nach fester Rangfolge", () => {
   // Blocker verdrängen alle anderen Vorbehalte
   for (const t of ["F", "HLNE", "BRK-B"]) assert.deepEqual(run(t).caveats.map((c) => c.kind), ["blocker"], t);
   assert.equal(run("F").caveats[0].text, run("F").blockers.join(" "));
-  // Datenlücke vor Strukturbruch (PLTR: Schulden nur als Näherung)
-  assert.deepEqual(run("PLTR").caveats.map((c) => c.kind), ["data", "break"]);
+  // Datenlücke (PLTR: Schulden unbekannt). Seit Audit 2C (M9b) entfällt dort das EV-Multiple und mit ihm der Strukturbruch-Hinweis
+  assert.deepEqual(run("PLTR").caveats.map((c) => c.kind), ["data"]);
   assert.match(run("PLTR").caveats[0].text, /Finanzschulden/);
   assert.equal(run("MCD").caveats[0].kind, "conflict");
   assert.equal(run("NVDA").caveats[0].kind, "break");

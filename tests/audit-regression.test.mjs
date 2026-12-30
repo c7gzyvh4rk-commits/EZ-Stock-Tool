@@ -64,12 +64,15 @@ test("Rundreise: Reverse-WACC trifft den Kurs auf 0,1 % genau (alle DCF-Firmen m
   }
 });
 
-test("Rundreise: Banken-Rückrechnung invertiert das gerechtfertigte KBV auf Basis desselben Börsenwerts (JPM)", () => {
+// Seit Audit 2C (M4) ist das Hauptmodell das Residualgewinnmodell; geprüft wird unverändert: Rückrechnung = dasselbe Modell rückwärts
+test("Rundreise: Banken-Rückrechnung invertiert das Residualgewinnmodell auf Basis desselben Börsenwerts (JPM)", () => {
   const r = R.JPM, im = r.val.implied;
   assert.ok(im.inRange);
   assert.ok(near(im.pb, r.val.mcap / r.ttm.equityCommon, 1e-12), "Markt-KBV aus dem Börsenwert der Aktienbasis");
-  assert.ok(near((im.roeImpl - im.g) / (im.r - im.g), im.pb, 1e-9));
-  // gerechtfertigtes KBV je Aktie = (KBV × Eigenkapital − Anspruch) / Aktienbasis; mit dem Markt-KBV ergibt das den Kurs
+  const B = r.val.assumptions.bank;
+  const fwd = E.residualIncome({ b0: r.ttm.equityCommon, roe0: im.roe5, roeT: im.roeImpl, r: im.r, g0: B.gBook, gT: im.g }, im.N).pv;
+  assert.ok(near(fwd / r.ttm.equityCommon, im.pb, 1e-3 * im.pb));
+  // Modell-KBV je Aktie = (KBV × Eigenkapital − Anspruch) / Aktienbasis; mit dem Markt-KBV ergibt das den Kurs
   assert.ok(near((im.pb * r.ttm.equityCommon - (r.ttm.shareClaim || 0)) / r.shares, r.price, 1e-6 * r.price));
 });
 
