@@ -327,7 +327,7 @@ Die Rule of 40 bekommt nur bei Software (SIC 737x) eine Ampel. Jede Kennzahl hat
 |---|---|---|
 | Finanzdaten | SEC XBRL Company Facts + Submissions (live über den Worker) | bei jedem Abruf |
 | Kurse | Yahoo Chart-API, Fallback Stooq (live) | bei jedem Abruf |
-| Risikofreier Zins | FRED DGS10, Fallback Yahoo ^TNX (live) | bei jedem Abruf |
+| Risikofreier Zins | FRED DGS10, Fallback Yahoo ^TNX (live), sonst Standardwert 4,25 %; die Seite nennt die verwendete Quelle | bei jedem Abruf |
 | Branchen-Betas (US) | Damodaran `betas.xls` | jährlich (Januar) |
 | Leasinganteil an den Branchenschulden (US) | Damodaran `leaseeffect.xls` | jährlich mit den Betas |
 | Implizite ERP | Damodaran `ERPbymonth.xlsx` | monatlich |
@@ -376,7 +376,7 @@ Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" typ
 npm test
 ```
 
-Die Tests laufen ohne Netz:
+Auf GitHub laufen sie bei jedem Push und Pull Request (`.github/workflows/test.yml`, nur Leserechte). Die Tests laufen ohne Netz:
 
 - `tests/engine.test.mjs` prüft die Rechen-Engine aus `public/index.html` (`<script id="engine">`) mit dem eingebetteten Damodaran-Snapshot gegen echte, gekürzte SEC- und Yahoo-Daten von 15 Unternehmen in `tests/fixtures/` (NVDA, KO, HLNE, TDG, BRK-B, INTU, DECK, F, JPM, O, INTC, PLTR, AAPL, XOM, MCD). Die Prüfungen gelten der ökonomischen Eignung (Typ, Methoden, Doppelzählungen, fehlende Daten, Rundreisen, Schutzregel), nicht Kurszielen.
 - `tests/damodaran.test.mjs` prüft Parser und Validierung der Damodaran-Dateien mit synthetischen Tabellen.
@@ -387,6 +387,7 @@ Die Tests laufen ohne Netz:
 - `tests/audit-2e.test.mjs` prüft Audit 2E: kein Urteil bei wesentlicher Schuldenlücke (N3), Konfidenz steigt bei fehlenden Daten nicht (N4, alle Fixtures), Gewinnüberleitung und eine Periode je Berechnung (N2), Finance Leases bei `DebtCurrent` (N1), Anzeige ohne Aktienzahl (N5). Restprüfung: unvollständig gemeldetes Finance Leasing, belegte Datenlücken, Zinserträge, kein Urteil aus überholten Geschäftsjahreswerten samt schrittweisem Datenverlust in allen Kombinationen.
 - `tests/audit-2f.test.mjs` prüft Audit 2F (Datenintegrität): Geschäftsjahre, Versicherer, Schulden-Widersprüche und Leasing, Vorsteuergewinn, Umsatz-Tag, ausländische Emittenten, Währung und Ersatzkurse. Reale Fälle liegen reduziert in `tests/fixtures/faelle/` (erzeugt mit `tools/make-fixture.mjs --reduce`).
 - `tests/audit-2g.test.mjs` prüft Audit 2G (Bewertungslogik): KBV-Grenzen oben, unten, gemischt und teilweise samt Konfidenz, wesentliche Schuldenlücke ohne DCF, KGV nach Vorzugsdividenden und Aktienzahl p. a. mit ihrem Stichtag.
+- `tests/audit-2h.test.mjs` prüft Audit 2H: angezeigte Zinsquelle, Grund bei fehlendem Urteil, eingestelltes λ in der Beschreibung, `no-store` bei Fehlerantworten des Workers.
 - `tests/schulden-zufall.test.mjs` prüft die Schuldenermittlung an je 6.000 nachweislich verschiedenen Zufallsfällen (einheitliche Tags, gemischte Leasing-Abgrenzung, widersprüchliches `DebtCurrent`): keine Doppelzählung, keine Lücke ohne Kennzeichen (`SCHULDEN_N`, `SCHULDEN_SEED` für andere Läufe).
 - `tests/audit-regression.test.mjs` überführt die Nachweistests des Audits (Stand f05f7af) in Regressionstests mit umgekehrter Aussage (F1, F1b, F2, F3, F4, T1, T2) und prüft die Rundreisen Reverse-DCF, Reverse-WACC und Banken-Rückrechnung für alle DCF-Firmen auf 0,1 %.
 
@@ -407,7 +408,7 @@ node tools/report.mjs --periods                 # zusätzlich Periodenbasis je B
 node tools/report.mjs --sector                  # zusätzlich Banken-Persistenzszenarien und REIT-Dividendenmodell
 ```
 
-`docs/vergleich-2026-12-korrektur-2e.md` zeigt Audit 2E (Schuldensperre, Konfidenz bei Datenlücken, Periodenkonsistenz). `docs/vergleich-2026-12-korrektur-2d.md` zeigt Audit 2D (Finanzschulden, Leasing, FFO, KBV-Grenzen). `docs/vergleich-2026-12-korrektur-2c.md` zeigt die Wirkung von Audit 2C (Banken, REITs, Zykliker-Multiples, Konfidenz, Leasing, Schuldenstatus, Steuersatz im WACC), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2b.md` zeigt die Wirkung der DCF-Methodik aus Audit 2B (Grenzsteuersatz, NOPAT-Pfad, Margen-Normalisierung, Stichtag), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
+`docs/vergleich-2026-12-korrektur-2f-2h.md` zeigt Audit 2F bis 2H an 74 Unternehmen mit gespeicherten Live-Daten; jede Abweichung ist einem Punkt zugeordnet. `docs/vergleich-2026-12-korrektur-2e.md` zeigt Audit 2E (Schuldensperre, Konfidenz bei Datenlücken, Periodenkonsistenz). `docs/vergleich-2026-12-korrektur-2d.md` zeigt Audit 2D (Finanzschulden, Leasing, FFO, KBV-Grenzen). `docs/vergleich-2026-12-korrektur-2c.md` zeigt die Wirkung von Audit 2C (Banken, REITs, Zykliker-Multiples, Konfidenz, Leasing, Schuldenstatus, Steuersatz im WACC), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2b.md` zeigt die Wirkung der DCF-Methodik aus Audit 2B (Grenzsteuersatz, NOPAT-Pfad, Margen-Normalisierung, Stichtag), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
 
 ```
 public/index.html            Die komplette App (UI + Engine + Damodaran-Snapshot), eine Datei

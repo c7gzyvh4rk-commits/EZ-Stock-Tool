@@ -233,7 +233,8 @@ export async function handleApi(request, env, ctx, takeSlot = takeSecSlot) {
   const body = await upstream.arrayBuffer();
   const headers = new Headers({
     "Content-Type": upstream.headers.get("Content-Type") || "application/octet-stream",
-    "Cache-Control": "public, max-age=" + ttlFor(t.hostname),
+    // Fehlerantworten nie zwischenspeichern: Sonst bliebe ein kurzer Ausfall der Quelle für die Dauer der TTL im Browser stehen (Audit 2H, Nr. 15)
+    "Cache-Control": upstream.ok ? "public, max-age=" + ttlFor(t.hostname) : "no-store",
   });
   const ra = upstream.headers.get("Retry-After");
   if (ra) headers.set("Retry-After", ra);

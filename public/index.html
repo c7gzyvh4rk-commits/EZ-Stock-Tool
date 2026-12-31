@@ -2655,7 +2655,7 @@ const Engine = (() => {
           for (const c of cases) c.pbRaw = ri(roeT(c.omega)).pv / ttm.equityCommon;
           const K = pbCaps(cases.map((c) => c.pbRaw)); cases.forEach((c, i) => (c.cap = K.caps[i]));
           const pbTxt = (c) => (isNum(c.pbRaw) ? nf(1).format(c.pbRaw) : "nicht bestimmbar"), limTxt = `${nf(1).format(PB_LIMITS[0])}–${nf(0).format(PB_LIMITS[1])}`;
-          if (K.all) assumptions.pbLock = `Residualgewinnmodell nicht aussagekräftig: Das Modell-KBV liegt in allen drei Szenarien außerhalb des Modellbereichs ${limTxt} (${cases.map(pbTxt).join(" / ")}). Der Wert käme allein aus dieser Begrenzung.`;
+          if (K.all) assumptions.pbLock = `Das Modell-KBV des Residualgewinnmodells liegt in allen drei Szenarien außerhalb des Modellbereichs ${limTxt} (${cases.map(pbTxt).join(" / ")}). Der Wert käme allein aus dieser Begrenzung.`;
           else if (K.any) assumptions.pbCapNote = `Modell-KBV in ${K.caps.filter(Boolean).length} von ${cases.length} Szenarien auf den Modellbereich ${limTxt} begrenzt (unbegrenzt ${cases.map(pbTxt).join(" / ")}); die Spanne ist dadurch zu schmal.`;
           assumptions.bank = { ri, roeT, roe0: roe5, payout, gBook, gT, r, N: RI_YEARS, omega: RI_PERSIST.half, cases, base, lim,
             // Clean Surplus verlangt Ausschüttung = 1 − g/ROE; negative Quoten hießen, dass das Buchwertwachstum Kapitalerhöhungen braucht
@@ -2735,7 +2735,11 @@ const Engine = (() => {
     const intrinsic = blend(used.filter((m) => m.kind === "intrinsic"));
     const relative = blend(used.filter((m) => m.kind === "relative"));
     const dcfUsed = primary && used.some((m) => m.key === primary.key);
-    if (primary && !dcfUsed && !assumptions.dcfInvalid) assumptions.dcfDropped = primaryDcf(scen.base);
+    if (primary && !dcfUsed && !assumptions.dcfInvalid) {
+      assumptions.dcfDropped = primaryDcf(scen.base);
+      // Grund benennen (Audit 2H, Nr. 13): negativer Barwert oder Schulden und Ansprüche über dem Barwert
+      if (isNum(assumptions.dcfDropped) && assumptions.dcfDropped <= 0) assumptions.dcfDroppedWhy = !(assumptions.dcfBase && assumptions.dcfBase.pv > 0) ? "DCF ≤ 0: Der Barwert der erwarteten Cashflows ist negativ" : "DCF ≤ 0: Nettoschulden und andere Ansprüche übersteigen den Barwert der erwarteten Cashflows";
+    }
 
     // --- Sensitivität des primären DCF
     let sens = null;
@@ -3585,8 +3589,16 @@ const Engine = (() => {
     return o;
   }
 
+  // Grund, warum es kein Urteil gibt (Audit 2H, Nr. 13)
+  const noVerdictText = (val) => {
+    const A = val.assumptions, why = A.dcfInvalid || A.bankInvalid || A.dcfDroppedWhy;
+    return why ? `Kein innerer Wert. ${why.replace(/\.$/, "")}. Auch aus den eigenen historischen Multiples ergibt sich kein Wert.` : "Zu wenige anwendbare Methoden.";
+  };
+  // Eingestellte Margen-Normalisierung in Worten (Audit 2H, Nr. 14)
+  const marginText = (l) => (!isNum(l) ? "Richtung 5J-Median" : l === 0 ? "gleich der aktuellen Marge" : l === 1 ? "gleich dem 5J-Median" : `zu ${fmtP(l, 0)} Richtung 5J-Median`);
+
   // now: Zeitpunkt des Kursabrufs (ms); nur für das Alter eines Ersatzkurses
-  function analyze({ ticker, facts, submissions, prices, bench, rf, damo, settings, now = Date.now() }) {
+  function analyze({ ticker, facts, submissions, prices, bench, rf, rfSource = null, damo, settings, now = Date.now() }) {
     const unsupported = unsupportedIssuer(facts, submissions);
     if (unsupported) throw new Error(unsupported);
     const pxCur = priceCurrency(prices, submissions, ticker), pxStat = priceStatus(prices, now);
@@ -3635,7 +3647,7 @@ const Engine = (() => {
     const newerReport = filings && filings.staleCache ? filings.periodic.reportDate : newerInFacts(facts, ttm.end, years[years.length - 1].end); // jüngere Einreichung ohne Zahlen
     const ctx = { years, ttm, cls, newerReport, price, priceDate, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
     // Kein aktuelles Urteil ohne aktuellen, vergleichbaren Kurs (Audit 2F, Z3/Z4). Der innere Wert bleibt sichtbar.
-    const pxWhy = [pxStat.stale ? `Es liegt kein aktueller Kurs vor, nur ein ${pxStat.label}, mindestens ${nf(0).format(Math.floor(pxStat.age))} Tage alt (Grenze ${PRICE_MAX_AGE_DAYS} Tage)` : "",
+    const pxWhy = [pxStat.stale ? `Verfügbar ist nur ein ${pxStat.label}, mindestens ${nf(0).format(Math.floor(pxStat.age))} Tage alt (Grenze ${PRICE_MAX_AGE_DAYS} Tage)` : "",
       prices && !pxCur.cur ? "Die Währung des Kurses ist nicht gemeldet und nicht über eine US-Börse belegt" : ""].filter(Boolean);
     if (pxWhy.length) ctx.priceLock = pxWhy.join(". ") + ".";
     let val = valuation(ctx);
@@ -3658,7 +3670,7 @@ const Engine = (() => {
     if (!["financial", "reit"].includes(cls.type) && !val.assumptions.useFcff && (val.assumptions.dcfBase || !ttm.debtKnown)) {
       nka = assessNka(ctx, val, !val.assumptions.dcfBase);
       if (!nka.accept) {
-        ctx.nkaInvalid = !val.assumptions.dcfBase ? `Kein Urteil: Die Finanzschulden sind nicht vollständig bekannt (${nka.reasons.join("; ")}). Ein innerer Wert ist ohnehin nicht berechenbar, und die eigenen Multiples enthalten dieselbe Lücke.` : `Kein innerer Wert: Die Finanzschulden sind ${ttm.debtKnown && !ctx.fyDebtWhy ? "wegen der Finanzierungstochter nicht trennbar" : "nicht vollständig bekannt"}, und der Cashflow nach Zinsen ist ohne belastbare Angaben zur Nettokreditaufnahme kein FCFE (${nka.reasons.join("; ")}).`;
+        ctx.nkaInvalid = !val.assumptions.dcfBase ? `Die Finanzschulden sind nicht vollständig bekannt (${nka.reasons.join("; ")}). Ein innerer Wert ist ohnehin nicht berechenbar, und die eigenen Multiples enthalten dieselbe Lücke.` : `Kein innerer Wert: Die Finanzschulden sind ${ttm.debtKnown && !ctx.fyDebtWhy ? "wegen der Finanzierungstochter nicht trennbar" : "nicht vollständig bekannt"}, und der Cashflow nach Zinsen ist ohne belastbare Angaben zur Nettokreditaufnahme kein FCFE (${nka.reasons.join("; ")}).`;
         val = valuation(ctx);
       }
     }
@@ -3911,7 +3923,7 @@ const Engine = (() => {
     const caveats = [];
     const vdc = val.verdict;
     if (blockers.length) caveats.push({ kind: "blocker", label: "Keine belastbare Bewertung", text: blockers.join(" ") });
-    if (!blockers.length && A.pbLock) caveats.push({ kind: "pbLock", label: "Residualgewinnmodell außerhalb seines Bereichs", text: A.pbLock });
+    if (!blockers.length && A.pbLock) caveats.push({ kind: "pbLock", label: "Kein belastbarer innerer Wert", text: A.pbLock });
     if (!blockers.length && ctx.priceLock) caveats.push({ kind: "price", label: "Kein aktueller Kurs", text: ctx.priceLock });
     const noTv = fcfRelevant && A.warn.find((w) => w.code === "noTV");
     if (!blockers.length && noTv) caveats.push({ kind: "noTV", label: "Kein Endwert, kein DCF", text: noTv.text });
@@ -3933,9 +3945,9 @@ const Engine = (() => {
     return {
       ticker, name: (submissions && submissions.name) || facts.entityName, sic: sicI.sic, sicDesc: submissions && submissions.sicDescription,
       exchange: submissions && submissions.exchanges && submissions.exchanges[0], fiscalYearEnd: submissions && submissions.fiscalYearEnd,
-      price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, priceLabel: pxStat.label, priceCurrency: pxCur, priceLock: ctx.priceLock || null, shares, sharesDate: fund.sharesNowDate, sharesBasic: fund.sharesNow, shareBasis,
+      price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, priceLabel: pxStat.label, priceStale: pxStat.stale, priceCurrency: pxCur, priceLock: ctx.priceLock || null, shares, sharesDate: fund.sharesNowDate, sharesBasic: fund.sharesNow, shareBasis,
       interestSource: { ...intSrc, text: interestSourceText(intSrc), val: ttm.interest, reported: ttm.interestReported }, pretaxSource: ttm.pretaxSrc,
-      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, caveats, confidence, confParts, confScore: conf, confInputs: { width, tvShare: A.tvShare, spread, divergence: dv, debtBound: dBound, debtPenalty: debtBase, relGaps, debtLock }, spread, prices, filings,
+      years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), rfText: !isNum(rf) ? "Standardwert" : rfSource || "Quelle nicht angegeben", dataIssues: issues, caveats, confidence, confParts, confScore: conf, confInputs: { width, tvShare: A.tvShare, spread, divergence: dv, debtBound: dBound, debtPenalty: debtBase, relGaps, debtLock }, spread, prices, filings,
       tagsUsed: fund.tagsUsed, industry, blockers, damo: damo ? { erp: damo.erp, leases: damo.leases && { asOf: damo.leases.asOf, fetched: damo.leases.fetched, source: damo.leases.source }, betas: damo.betas && { asOf: damo.betas.asOf, fetched: damo.betas.fetched, source: damo.betas.source, warnings: damo.betas.warnings }, map: damo.map && { asOf: damo.map.asOf, source: damo.map.source }, sources: damo.sources } : null,
     };
   }
@@ -3943,7 +3955,7 @@ const Engine = (() => {
   return {
     ffoOf, FFO_RE_TAGS, basesOf, dcfRecord, newerInFacts, changeOf, interimChange, FY_CHANGE, netIncomeBridge, staleText, fyLabel, CONF_NO_VALUE, CONF_NO_COMPARE, analyze, assessDebtGap, assessNka, netBorrowing, DEBT_GAP, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, residualIncome, debtRangeText, ffoNote, CONF, confRamp, RI_PERSIST, RI_YEARS, PB_LIMITS, PB_TOL, pbStatus, solveImpliedRe, fadeAt, targetMargin, MARGIN_REVERSION, solve, amtCagr, parseYahoo, parseStooq, parseFred,
     pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf, interestSourceText, shareBasisOf, shareInstruments, SHARE_KIND_TEXT, checkPretax, interestChain, tsmIncrement,
-    marketStats, ttmOf, flowSeries, revenueAlt, shareGrowth, pbCaps, pbWidth, priceStatus, priceCurrency, unsupportedIssuer, PRICE_MAX_AGE_DAYS, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
+    marketStats, ttmOf, flowSeries, revenueAlt, noVerdictText, marginText, shareGrowth, pbCaps, pbWidth, priceStatus, priceCurrency, unsupportedIssuer, PRICE_MAX_AGE_DAYS, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
 })();
 </script>
@@ -4073,12 +4085,13 @@ const Engine = (() => {
     return null;
   }
   async function getRf() {
-    try { const v = Engine.parseFred(await api("https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10", "text")); if (isNum(v)) return v; } catch (e) { /* weiter */ }
+    // Quelle mitgeben (Audit 2H, Nr. 10): Angezeigt wird, woher der Zins wirklich kommt
+    try { const v = Engine.parseFred(await api("https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10", "text")); if (isNum(v)) return { rf: v, src: "FRED DGS10" }; } catch (e) { /* weiter */ }
     try {
       const j = await api("https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=5d&interval=1d");
-      const v = j.chart.result[0].meta.regularMarketPrice; if (isNum(v)) return v / 100;
+      const v = j.chart.result[0].meta.regularMarketPrice; if (isNum(v)) return { rf: v / 100, src: "Yahoo ^TNX" };
     } catch (e) { /* Standardwert */ }
-    return NaN;
+    return { rf: NaN, src: null };
   }
 
   let busy = false;
@@ -4097,17 +4110,17 @@ const Engine = (() => {
       if (!t) { setStep("cik", "Ticker → SEC-CIK", "fail"); throw new Error(`Ticker „${ticker}“ ist bei der SEC nicht registriert (nur US-gelistete Unternehmen mit SEC-Berichten).`); }
       setStep("cik", "Ticker → SEC-CIK", "ok");
       const cik = String(t.cik_str).padStart(10, "0");
-      setStep("facts", "SEC-Finanzdaten", "run"); setStep("px", "Kurse", "run"); setStep("rf", "Zins (FRED)", "run");
-      const [facts, subs, prices, bench, rf] = await Promise.all([
+      setStep("facts", "SEC-Finanzdaten", "run"); setStep("px", "Kurse", "run"); setStep("rf", "Zins", "run");
+      const [facts, subs, prices, bench, rate] = await Promise.all([
         api(`https://data.sec.gov/api/xbrl/companyfacts/CIK${cik}.json`).then((x) => { setStep("facts", "SEC-Finanzdaten", "ok"); return x; }).catch((e) => { setStep("facts", "SEC-Finanzdaten", "fail"); throw e; }),
         api(`https://data.sec.gov/submissions/CIK${cik}.json`).catch(() => null),
         getPrices(ticker).then((p) => { setStep("px", p ? `Kurse (${p.source})` : "Kurse", p ? "ok" : "fail"); return p; }),
         getPrices("SPY"),
-        getRf().then((v) => { setStep("rf", "Zins (FRED)", isNum(v) ? "ok" : "fail"); return v; }),
+        getRf().then((x) => { setStep("rf", `Zins (${x.src || "Standardwert"})`, isNum(x.rf) ? "ok" : "fail"); return x; }),
       ]);
       if (!prices) throw new Error("Keine Kursdaten verfügbar (Yahoo und Stooq nicht erreichbar).");
       setStep("calc", "Analyse", "run");
-      window.__inputs = { ticker, facts, submissions: subs, prices, bench, rf, now: Date.now() };
+      window.__inputs = { ticker, facts, submissions: subs, prices, bench, rf: rate.rf, rfSource: rate.src, now: Date.now() };
       const res = Engine.analyze({ ...window.__inputs, damo: DAMO, settings: loadSettings() });
       setStep("calc", "Analyse", "ok");
       window.__last = res;
@@ -4355,8 +4368,8 @@ const Engine = (() => {
     const typeNote = {
       quality: "Bewertet über ein DCF auf den Cashflow nach SBC (vor Zinsen, mit WACC) sowie eigene historische Multiples.",
       value: "Bewertet über ein DCF auf geglätteten Cashflow nach SBC (vor Zinsen, mit WACC) und eigene historische Multiples.",
-      growth: "Bewertet über ein Umsatz-DCF mit auslaufendem Wachstum (Cashflow = NOPAT − Reinvestition, Zielmarge zur Hälfte Richtung 5J-Median) und historische Multiples.",
-      cyclical_growth: "Wachstum mit Zyklik: Umsatz-DCF mit normalisierter Zielmarge (zur Hälfte Richtung 5J-Median, im Hoch und im Tief gleich) statt Spitzenmarge.",
+      growth: `Bewertet über ein Umsatz-DCF mit auslaufendem Wachstum (Cashflow = NOPAT − Reinvestition, Zielmarge ${Engine.marginText(v.assumptions.lambda)}) und historische Multiples.`,
+      cyclical_growth: `Wachstum mit Zyklik: Umsatz-DCF mit Zielmarge ${Engine.marginText(v.assumptions.lambda)}, im Hoch und im Tief gleich.`,
       cyclical: "Bewertet auf Basis normalisierter (Durchschnitts-)Margen und -Gewinne, nicht der aktuellen Zyklusphase.",
       financial: "Bewertet über ein Residualgewinnmodell (Buchwert plus Überrenditen; Spanne = Persistenz der Überrendite) sowie historisches KBV/KGV.",
       reit: "Bewertet über ein zweistufiges Dividendenmodell (Wachstum läuft auf das ewige Wachstum aus) sowie historisches P/FFO und Dividendenrendite.",
@@ -4371,7 +4384,7 @@ const Engine = (() => {
     const intrName = [...new Set(v.methods.filter((m) => m.kind === "intrinsic").map((m) => INAME[m.key]))].join(" + ");
     const tile = (title, g, isPrim, note) => g ? `<div class="vtile${isPrim ? " primary" : ""}"><div class="vt-h">${title}</div><div class="vt-v">${fmtUsd(g.mid)}</div>
         <div class="vt-s">${fmtUsd(g.low)} – ${fmtUsd(g.high)} ${(vd && vd.fyLock) || res.priceLock ? "" : ` · <span style="color:var(${vd && vd.unreliable ? "--text-secondary" : g.mid >= res.price ? "--good-text" : "--critical-text"})">${g.mid >= res.price ? "+" : ""}${fmtP(g.mid / res.price - 1)}</span>`}</div>${note ? `<div class="vt-s">${note}</div>` : ""}${vd && vd.unreliable ? `<div class="vt-s">${vd.fyLock || vd.priceLock ? "nur Kontext, kein Urteil" : "nur rechnerisch – nicht belastbar (siehe Urteil)"}</div>` : ""}</div>`
-      : `<div class="vtile"><div class="vt-h">${title}</div><div class="vt-v">–</div><div class="vt-s">${title.startsWith("Innerer") && v.assumptions.dcfInvalid ? esc(v.assumptions.dcfInvalid) : isNum(v.assumptions.dcfDropped) && title.startsWith("Innerer") ? "DCF ≤ 0: Nettoschulden übersteigen den Barwert" + (res.ttm.debtProxy ? " (Schulden geschätzt)" : "") : !(res.shares > 0) ? "Aktienanzahl fehlt" : "nicht anwendbar"}</div></div>`;
+      : `<div class="vtile"><div class="vt-h">${title}</div><div class="vt-v">–</div><div class="vt-s">${title.startsWith("Innerer") && v.assumptions.dcfInvalid ? esc(v.assumptions.dcfInvalid) : v.assumptions.dcfDroppedWhy && title.startsWith("Innerer") ? esc(v.assumptions.dcfDroppedWhy) + (res.ttm.debtProxy ? " (Schulden geschätzt)" : "") : !(res.shares > 0) ? "Aktienanzahl fehlt" : "nicht anwendbar"}</div></div>`;
     const sens = v.sens;
     const cell = (x, cls = "") => `<td class="${cls}">${isNum(x) ? (x > 0 ? fmtUsd(x) : "&lt; 0") : "n. d."}</td>`;
     // C) ewiges Wachstum × Endwert-Annahme und Zerlegung Jahre 1–10 / Endwert
@@ -4437,7 +4450,7 @@ const Engine = (() => {
     const intT = FB ? Engine.interestSourceText(intS) : intS.text;
     const stubTxt = isNum(VD.stubYears) ? ` (${nf(1).format(VD.stubYears * 12)} Monate später)` : "";
     const ccRows = [
-      ["Risikofreier Zins (10J)", `${fmtP(res.rf, 2)}${res.rfFound ? " (FRED)" : " (Standardwert)"}`],
+      ["Risikofreier Zins (10J)", `${fmtP(res.rf, 2)} (${esc(res.rfText)})`],
       ["Marktrisikoprämie (ERP)", `${fmtP(A.erp, 2)} – ${erpTxt}`],
       ["Branche (Damodaran)", ind ? `${esc(ind.name)} (${ind.n} US-Firmen) – ${esc(ind.how)}` : "keine Zuordnung"],
       ["Beta", `<b>${nf(2).format(A.beta)}</b> – ${betaTxt}; Regressionsbeta (5J, Blume) zum Vergleich: ${isNum(A.betaReg) ? nf(2).format(A.betaReg) : "–"}`],
@@ -4572,7 +4585,7 @@ const Engine = (() => {
         <div class="price">
           <div class="big">${fmtUsd(res.price)}</div>
           <div class="sub">Börsenwert ${fmtM(v.mcap)}${res.cls.type === "financial" ? "" : " · EV " + (isNum(v.ev) ? (res.ttm.debtStatus === "approx" ? "≈ " : "") + fmtM(v.ev) : "nicht bestimmbar (Schulden " + (res.ttm.debtStatus === "partial" ? "unvollständig" : "unbekannt") + ")")}</div>
-          <div class="sub">${esc(res.priceSource || "")}${res.priceLabel ? " · " + esc(res.priceLabel) + (res.priceLock ? " (veraltet oder Währung unbekannt)" : "") : res.priceTime ? " · " + new Date(res.priceTime).toLocaleString("de-DE") : ""}</div>
+          <div class="sub">${esc(res.priceSource || "")}${res.priceLabel ? " · " + esc(res.priceLabel) + (res.priceStale ? " (veraltet)" : "") : res.priceTime ? " · " + new Date(res.priceTime).toLocaleString("de-DE") : ""}</div>
         </div>
       </div>
       <div class="vmain">
@@ -4580,7 +4593,7 @@ const Engine = (() => {
         ${vd && vd.dist && !vd.unreliable ? `<div class="vdist">${esc(vd.dist.text)}</div>` : ""}
         ${vd && vd.fyLock && v.intrinsic ? `<div class="vdist">${esc(`Historischer Wert zum ${v.assumptions.fyBasis.end.split("-").reverse().join(".")}${isNum(v.assumptions.fyBasis.ageMonths) ? ` (${nf(0).format(v.assumptions.fyBasis.ageMonths)} Monate alt)` : ""}: ${fmtUsd(v.intrinsic.mid)}, Spanne ${fmtUsd(v.intrinsic.low)}–${fmtUsd(v.intrinsic.high)}`)}</div>` : ""}
         ${vd && vd.priceLock && v.intrinsic ? `<div class="vdist">${esc(`Innerer Wert ${fmtUsd(v.intrinsic.mid)}, Spanne ${fmtUsd(v.intrinsic.low)}–${fmtUsd(v.intrinsic.high)} (ohne Vergleich mit dem Kurs)`)}</div>` : ""}
-        ${!vd ? '<div class="vsub">Zu wenige anwendbare Methoden.</div>' : ""}
+        ${!vd ? `<div class="vsub">${esc(Engine.noVerdictText(v))}</div>` : ""}
         ${impShort ? `<div class="vimp">${impShort}</div>` : ""}
         ${cavHtml}
       </div>
