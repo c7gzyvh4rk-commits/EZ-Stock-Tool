@@ -1817,6 +1817,13 @@ const Engine = (() => {
     return { type, label: LABELS[type], lossOpen: lossOpen && type !== "financial", reasons, tags, finSub, holding, captiveFinance, negEquity, stats: { g3, g5, omCV, revDrop, ebitDrop, statScore, roic5, cyclical, growth, quality } };
   }
   const yearsBetween = (a, b) => (a && b ? Math.max(0, days(a, b) / 365.25) : 0);
+  // Veränderung der verwässerten Aktienzahl p. a. seit dem drittletzten Vorjahr (Audit 2G, Nr. 12). Der Endwert gehört zum Stichtag, für den er
+  // gemeldet ist: das jüngste Quartal, sonst das letzte Geschäftsjahr (ttm.sharesDil fällt ohne neuere Angabe darauf zurück).
+  const shareGrowth = (years, ttm) => {
+    const n = years.length, a = years[n - 4], last = years[n - 1];
+    if (n < 4) return NaN;
+    return ttm.sharesDilNew && isNum(ttm.sharesDil) ? cagr(a.sharesDil, ttm.sharesDil, yearsBetween(a.end, ttm.sharesDilNew)) : cagr(a.sharesDil, last.sharesDil, yearsBetween(a.end, last.end));
+  };
 
   // ---------------------------------------------------------------- Bewertung
   // Abzinsung: disc ist ein konstanter Satz (Zahl) oder ein Zinspfad { r, rT }:
@@ -2008,6 +2015,11 @@ const Engine = (() => {
   // Aktienzahl und Gleitkomma ab und entspricht keinem festen Kursbetrag.
   const PB_TOL = 1e-4;
   const pbStatus = (pb, [lo, hi] = PB_LIMITS) => (!(pb > 0) ? null : Math.abs(pb / lo - 1) <= PB_TOL ? "atLower" : Math.abs(pb / hi - 1) <= PB_TOL ? "atUpper" : pb > lo && pb < hi ? "unique" : "outside");
+  // Welche unbegrenzten Modell-KBV liegen außerhalb der Grenzen? Oben wie unten gleich behandelt; nicht bestimmbar zählt wie außerhalb (Audit 2G)
+  const pbCaps = (raw, [lo, hi] = PB_LIMITS) => {
+    const caps = raw.map((x) => (x > hi ? "high" : x < lo ? "low" : !isNum(x) ? "invalid" : null));
+    return { caps, any: caps.some(Boolean), all: caps.every(Boolean) };
+  };
   // Eingepreiste Eigenkapitalkosten (Audit 2D, C4). Mit ROE_T(r) = r + ω(ROE − r) gilt V/B0 = 1 + (ROE − r) × H(r),
   //   H(r) = Σ c_t × b_{t−1}/(1 + r)^t + ω × b_N/((r − gT)(1 + r)^N),  c_t = 1 − (1 − ω) × t/N,  b = Buchwertpfad je B0 (unabhängig von r).
   // H ist positiv und streng fallend, −H′ ebenso. Für KBV > 1 muss r < ROE sein; dort sind beide Faktoren positiv und fallend, es gibt
@@ -2638,14 +2650,21 @@ const Engine = (() => {
             .map(([k, label]) => ({ key: k, omega: RI_PERSIST[k], label, roeT: roeT(RI_PERSIST[k]), spread: roeT(RI_PERSIST[k]) - r, v10: val(RI_PERSIST[k], 10), v20: val(RI_PERSIST[k], 20),
               minPayout: Math.min(...ri(roeT(RI_PERSIST[k])).path.map((y) => y.payout)), payoutT: ri(roeT(RI_PERSIST[k])).payoutT }));
           const vs = cases.map((c) => c.v10);
+          // Begrenzung sichtbar machen (Audit 2G, Nr. 3): unbegrenztes Modell-KBV je Szenario. Liegt es außerhalb des Modellbereichs, stammt der
+          // Wert aus der Grenze und nicht aus dem Modell.
+          for (const c of cases) c.pbRaw = ri(roeT(c.omega)).pv / ttm.equityCommon;
+          const K = pbCaps(cases.map((c) => c.pbRaw)); cases.forEach((c, i) => (c.cap = K.caps[i]));
+          const pbTxt = (c) => (isNum(c.pbRaw) ? nf(1).format(c.pbRaw) : "nicht bestimmbar"), limTxt = `${nf(1).format(PB_LIMITS[0])}–${nf(0).format(PB_LIMITS[1])}`;
+          if (K.all) assumptions.pbLock = `Residualgewinnmodell nicht aussagekräftig: Das Modell-KBV liegt in allen drei Szenarien außerhalb des Modellbereichs ${limTxt} (${cases.map(pbTxt).join(" / ")}). Der Wert käme allein aus dieser Begrenzung.`;
+          else if (K.any) assumptions.pbCapNote = `Modell-KBV in ${K.caps.filter(Boolean).length} von ${cases.length} Szenarien auf den Modellbereich ${limTxt} begrenzt (unbegrenzt ${cases.map(pbTxt).join(" / ")}); die Spanne ist dadurch zu schmal.`;
           assumptions.bank = { ri, roeT, roe0: roe5, payout, gBook, gT, r, N: RI_YEARS, omega: RI_PERSIST.half, cases, base, lim,
             // Clean Surplus verlangt Ausschüttung = 1 − g/ROE; negative Quoten hießen, dass das Buchwertwachstum Kapitalerhöhungen braucht
             payoutOk: cases.every((c) => c.minPayout >= 0) };
           assumptions.tvShare = base.tvShare;
-          add({ key: "pbJust", name: "Residualgewinnmodell (Buchwert + Überrenditen)", low: Math.min(...vs), mid: cases[1].v10, high: Math.max(...vs),
+          if (!assumptions.pbLock) add({ key: "pbJust", name: "Residualgewinnmodell (Buchwert + Überrenditen)", low: Math.min(...vs), mid: cases[1].v10, high: Math.max(...vs),
             note: `Buchwert/Stammaktie ${bvps.toFixed(2)}${prefTxt}, ROE der Stammaktionäre (Median 5J) ${fmtP(roe5)}, Eigenkapitalkosten ${fmtP(r)}. Persistenz als Szenarioachse: ROE läuft in ${RI_YEARS} Jahren auf `
               + cases.map((c) => `${fmtP(c.roeT)} (${c.label}: ${fmtUsd(c.v10)})`).join(", ")
-              + `. Buchwertwachstum ${fmtP(gBook)}${isNum(payout) ? ` (Ausschüttung inkl. Rückkäufen ${fmtP(payout, 0)} des Gewinns, 5J)` : " (keine Ausschüttungsangaben)"} → ${fmtP(gT)}` });
+              + `. Buchwertwachstum ${fmtP(gBook)}${isNum(payout) ? ` (Ausschüttung inkl. Rückkäufen ${fmtP(payout, 0)} des Gewinns, 5J)` : " (keine Ausschüttungsangaben)"} → ${fmtP(gT)}${assumptions.pbCapNote ? `. ${assumptions.pbCapNote}` : ""}` });
         }
       }
       const pb = pct3(H("pb", 0, 20));
@@ -2910,6 +2929,9 @@ const Engine = (() => {
       // ersatzweise aus den Multiples. Der historische Wert bleibt mit Stichtag, Alter und bekannten Veränderungen sichtbar.
       const F = assumptions.fyBasis;
       verdict = { code: 0, label: "Nicht belastbar bewertbar", unreliable: true, basis: "none", fyLock: true, sub: `${intrinsic ? "Innerer Wert" : "DCF"} nur zum ${fmtD(F.end)} berechenbar. ${F.change.reason}.`, intrinsic: vI, relative: vR };
+    } else if (assumptions.pbLock) {
+      // Alle Szenarien des Residualgewinnmodells an den KBV-Grenzen (Audit 2G, Nr. 3): kein innerer Wert, die Multiples ersetzen ihn nicht
+      verdict = { code: 0, label: "Nicht belastbar bewertbar", unreliable: true, basis: "none", pbLock: true, sub: assumptions.pbLock, intrinsic: null, relative: vR };
     } else if (ctx.priceLock) {
       // Ersatzkurs veraltet oder Währung unbekannt (Audit 2F): Der Kurs trägt keinen Vergleich, weder mit dem inneren Wert noch mit den Multiples
       verdict = { code: 0, label: "Kein aktuelles Urteil", unreliable: true, basis: "none", priceLock: true, sub: ctx.priceLock, intrinsic: null, relative: null };
@@ -2997,7 +3019,8 @@ const Engine = (() => {
     const mc = (b) => mcapOn(b, price, shares, mcap), evOn = (b) => (b.fy ? (ttm.debtKnown ? mcap + b.r.netDebt + claimsOf(b.r, val.assumptions.tM, true).total : NaN) : ev);
 
     // Bewertung
-    const NI = B.earn.r.netIncome, pe = NI > 0 ? mc(B.earn) / NI : NaN;
+    // KGV mit dem Gewinn der Stammaktionäre (nach Vorzugsdividenden), wie die Historie (Audit 2G, Nr. 11)
+    const NI = B.earn.r.netIncomeCommon, pe = NI > 0 ? mc(B.earn) / NI : NaN;
     const ey = div(NI, mc(B.earn));
     M("valuation", { label: "KGV (TTM)", value: pe, fmt: "x", light: light(ey, (v) => v >= rf + 0.03, (v) => v < rf), pct: pctRank(H("pe"), pe),
       tip: `Kurs/Gewinn. Ampel = Vergleich mit Anleihe: Gewinnrendite (${fmtP(ey)}) gegen 10J-US-Rendite (${fmtP(rf)}); grün ab 3 Prozentpunkten darüber, rot darunter. Faustregel ohne belegte Schwellen für Einzelaktien; der Vergleich setzt eine reale Größe (Gewinnrendite) gegen eine nominale (Anleihezins), siehe die Kritik am „Fed-Modell“ (Asness 2003). Der belegte Value-Effekt (Basu 1977; Fama & French 1992) betrifft den Vergleich zwischen Aktien, nicht den mit Anleihen. Perzentil = Lage in der eigenen 10-Jahres-Historie.` }, B.earn);
@@ -3101,7 +3124,7 @@ const Engine = (() => {
     const ag = n >= 2 ? div(last.assets, prev.assets) - 1 : NaN;
     M("quality", { label: "Bilanzwachstum (1J)", value: ag, fmt: "%", light: light(ag, (v) => v < 0.1, (v) => v > 0.25),
       tip: "Starkes Wachstum der Bilanzsumme (oft durch Übernahmen/Kapitalaufnahme) geht historisch mit schwächeren Renditen einher (Cooper, Gulen & Schill 2008)." });
-    const iss = n >= 4 ? cagr(years[n - 4].sharesDil, isNum(ttm.sharesDil) ? ttm.sharesDil : last.sharesDil, 3 + yearsBetween(last.end, ttm.end)) : NaN;
+    const iss = shareGrowth(years, ttm);
     M("quality", { label: "Aktienanzahl p.a. (3J)", value: iss, fmt: "%s", light: light(iss, (v) => v < -0.005, (v) => v > 0.02),
       tip: "Veränderung der verwässerten Aktienanzahl. Netto-Rückkäufe sind positiv, Verwässerung negativ (Pontiff & Woodgate 2008; Daniel & Titman 2006)." });
 
@@ -3156,8 +3179,8 @@ const Engine = (() => {
     // Bewertung / Erwartungen
     // Reverse-DCF: verglichen mit der Annahme des eigenen Modells (gleicher Horizont), nicht mit Vergangenheitswachstum
     // Ein überholter Geschäftsjahreswert trägt keine Aussage zu Erwartungen, Risiken oder Chancen
-    // Ebenso wenig ein veralteter Kurs oder einer in unbekannter Währung
-    const pxLock = !!ctx.priceLock, fyLock = pxLock || !!(val.verdict && val.verdict.fyLock), im = fyLock ? null : val.implied, ownValue = val.intrinsic && !fyLock;
+    // Ebenso wenig ein veralteter Kurs, einer in unbekannter Währung oder ein Modell, das nur seine eigenen Grenzen zurückgibt
+    const pxLock = !!ctx.priceLock, fyLock = pxLock || !!(val.verdict && (val.verdict.fyLock || val.verdict.pbLock)), im = fyLock ? null : val.implied, ownValue = val.intrinsic && !fyLock;
     let impDir = 0;
     if (im && isNum(im.cagr) && isNum(im.ref)) {
       const gap = im.cagr - im.ref;
@@ -3193,7 +3216,7 @@ const Engine = (() => {
       else if (vd.code >= 1 && !(dup && impDir === 1)) c(3, "Kurs unter fairer Spanne", `${what} ${fmtUsd(rg.mid)} → ${fmtP(vd.upside)} Potenzial.`);
       else if (vd.code <= -1 && !(dup && impDir === -1)) r(3, "Kurs über fairer Spanne", `${what} ${fmtUsd(rg.mid)} → ${fmtP(vd.upside)} bis dorthin.`);
     }
-    const NI = B.earn.r.netIncome, peNow = NI > 0 ? mc(B.earn) / NI : NaN;
+    const NI = B.earn.r.netIncome, NIc = B.earn.r.netIncomeCommon, peNow = NIc > 0 ? mc(B.earn) / NIc : NaN;
     const pePct = pxLock ? NaN : pctRank(val.hist.slice(-10).map((h) => h.pe), peNow);
     if (pePct >= 0.9) r(2, "Bewertung am oberen Rand der eigenen Historie", `Das KGV liegt über ${Math.round(pePct * 100)} % der Werte der letzten 10 Jahre${per(B.earn)}.`);
     if (pePct <= 0.15 && !cyc) c(2, "Bewertung am unteren Rand der eigenen Historie", `Das KGV liegt unter ${Math.round((1 - pePct) * 100)} % der Werte der letzten 10 Jahre${per(B.earn)}.`);
@@ -3225,7 +3248,7 @@ const Engine = (() => {
     if (last && last.accruals > 0.08 && !fin) r(2, "Gewinnqualität niedrig", `Der Gewinn liegt deutlich über dem operativen Cashflow (Accruals ${fmtP(last.accruals)} der Bilanzsumme).`);
     const sbcR = div(B.sbcRev.r.sbc, B.sbcRev.r.revenue);
     if (sbcR > 0.1) r(2, "Hohe aktienbasierte Vergütung", `SBC = ${fmtP(sbcR)} des Umsatzes${per(B.sbcRev)} – verwässert Aktionäre bzw. bindet Cash für Rückkäufe.`);
-    const iss = n >= 4 ? cagr(years[n - 4].sharesDil, isNum(ttm.sharesDil) ? ttm.sharesDil : last.sharesDil, 3) : NaN;
+    const iss = shareGrowth(years, ttm);
     if (iss > 0.02 && type !== "reit") r(2, "Verwässerung", `Aktienanzahl wächst um ${fmtP(iss)} p.a. (3J).`);
     if (iss < -0.02) c(2, "Konsequente Aktienrückkäufe", `Aktienanzahl sinkt um ${fmtP(-iss)} p.a. (3J).`);
     // Wachstum / Profitabilität
@@ -3459,6 +3482,7 @@ const Engine = (() => {
   // Das ist eine konservative, empirisch nicht validierte Heuristik, keine statistische Trefferwahrscheinlichkeit.
   const CONF_NO_COMPARE = CONF.methods[2]; // kein (vollständiger) Vergleich mit den eigenen Multiples
   const CONF_NO_VALUE = CONF.width[2] + CONF.tvShare[2] + CONF_NO_COMPARE; // Spannweite, Endwertgewicht und Vergleich hängen am inneren Wert
+  const pbWidth = (raw, mid, shown) => Math.max(nz(shown), raw.every(isNum) && mid >= PB_LIMITS[0] ? (Math.max(...raw) - Math.min(...raw)) / 2 / mid : CONF.width[1]);
   const confRamp = (x, [a, b, max]) => (isNum(x) ? clamp((x - a) / (b - a), 0, 1) * max : 0);
 
   // Bekannter Mindest- und Höchstbetrag der Finanzschulden bei unvollständigen Angaben
@@ -3529,9 +3553,11 @@ const Engine = (() => {
   //     aufheben können; sie gehen in die Würdigung ein, sperren die Bewertung aber nicht allein.
   //   sonst: vollständige Rückzahlung der Schulden-Obergrenze / Eigenkapitalwert.
   // Marken wie bei der Schuldenlücke (DEBT_GAP). Wesentlich oder nicht eingrenzbar: kein innerer Wert.
-  function assessNka(ctx, val) {
+  function assessNka(ctx, val, noDcf = false) {
     const { years } = ctx, ttm = val.bases ? dcfRecord(ctx, val.bases) : ctx.ttm, A = val.assumptions, l3 = years.slice(-3);
     const o = { ttm: ttm.nb, known: l3.length === 3 && l3.every((y) => y.nb && y.nb.status === "full"), reasons: [], accept: false, volatile: false, share: NaN };
+    // Ohne DCF gibt es keine Annahme zur Nettokreditaufnahme; geprüft wird nur die Schuldenlücke, bezogen auf den Börsenwert
+    if (noDcf) o.known = false;
     if (o.known) {
       const nb = l3.map((y) => y.nb.val), cfs = l3.map((y) => y.fcfAdj), cf = cfs.every(isNum) ? mean(cfs) : NaN;
       Object.assign(o, { cf, mean: mean(nb), abs: mean(nb.map(Math.abs)), range: Math.max(...nb) - Math.min(...nb), from: l3[0].end, to: l3[2].end });
@@ -3540,20 +3566,22 @@ const Engine = (() => {
     } else {
       const amount = ttm.debtKnown ? ttm.debt : ttm.debtBound;
       o.amount = amount;
-      o.share = A.dcfEquity > 0 ? amount / A.dcfEquity : NaN;
+      o.share = noDcf ? (val.mcap > 0 ? amount / val.mcap : NaN) : A.dcfEquity > 0 ? amount / A.dcfEquity : NaN;
       const seen = years.filter((y) => y.nb && y.nb.have && y.nb.have.length).pop();
       o.last = seen ? { end: seen.end, zero: seen.nb.have.every((k) => seen[k] === 0) } : null;
       o.support = !!((o.last && o.last.zero) || (!ttm.debtKnown && !(ttm.debtPart > 0) && ttm.debtLast && ttm.debtLast.val === 0));
     }
-    const what = o.known ? `Nettokreditaufnahme im Mittel ${fmtP(o.share)} des Cashflows nach Zinsen` : `Nettokreditaufnahme nicht vollständig gemeldet; mögliche Rückzahlung bis ${fmtM(o.amount)} (${fmtP(o.share)} des Eigenkapitalwerts)`;
-    if (!isNum(o.share)) o.reasons.push(o.known ? "Nettokreditaufnahme nicht ins Verhältnis zu setzen (Cashflow nach Zinsen nicht positiv)" : "Nettokreditaufnahme nicht gemeldet und nicht eingrenzbar");
+    const ofTxt = noDcf ? "des Börsenwerts" : "des Eigenkapitalwerts";
+    const what = noDcf ? `mögliche Schulden bis ${fmtM(o.amount)}, ${fmtP(o.share)} ${ofTxt}` : o.known ? `Nettokreditaufnahme im Mittel ${fmtP(o.share)} des Cashflows nach Zinsen` : `Nettokreditaufnahme nicht vollständig gemeldet; mögliche Rückzahlung bis ${fmtM(o.amount)} (${fmtP(o.share)} ${ofTxt})`;
+    if (!isNum(o.share)) o.reasons.push(noDcf ? "Höchstbetrag nicht eingrenzbar" : o.known ? "Nettokreditaufnahme nicht ins Verhältnis zu setzen (Cashflow nach Zinsen nicht positiv)" : "Nettokreditaufnahme nicht gemeldet und nicht eingrenzbar");
     else if (o.share > DEBT_GAP.max || (o.share > DEBT_GAP.ok && !o.support)) o.reasons.push(what);
     o.accept = !o.reasons.length;
     o.text = `Annahme: konstanter Schuldenstand (Nettokreditaufnahme = 0), kein vollständiger FCFE. ` + (o.known
       ? `Gemeldete Nettokreditaufnahme ${o.from.slice(0, 4)}–${o.to.slice(0, 4)}: Mittel ${fmtM(o.mean)}, mittlerer Betrag ${fmtM(o.abs)}, Schwankungsbreite ${fmtM(o.range)}`
         + (isNum(o.share) ? ` (${fmtP(o.share)} / ${fmtP(o.absShare)} / ${fmtP(o.rangeShare)} des Cashflows nach Zinsen)` : "")
         + (ttm.nb && ttm.nb.status === "full" && isNum(ttm.fcfAdj) ? `; FCFE im TTM ${fmtM(ttm.fcfAdj + ttm.nb.val)}` : "")
-      : `Nettokreditaufnahme nicht vollständig gemeldet${o.last ? ` (zuletzt Teilangabe${o.last.zero ? " 0" : ""} für ${o.last.end.slice(0, 4)})` : ""}; vollständige Rückzahlung der ${ttm.debtKnown ? "Schulden" : "Obergrenze"} ${fmtM(o.amount)} entspräche ${fmtP(o.share)} des Eigenkapitalwerts`);
+      : `Nettokreditaufnahme nicht vollständig gemeldet${o.last ? ` (zuletzt Teilangabe${o.last.zero ? " 0" : ""} für ${o.last.end.slice(0, 4)})` : ""}; vollständige Rückzahlung der ${ttm.debtKnown ? "Schulden" : "Obergrenze"} ${fmtM(o.amount)} entspräche ${fmtP(o.share)} ${ofTxt}`);
+    if (noDcf) o.text = `Kein DCF. Finanzschulden nicht vollständig bekannt, höchstens ${fmtM(o.amount)}${isNum(o.share) ? ` (${fmtP(o.share)} ${ofTxt})` : ""}`;
     return o;
   }
 
@@ -3625,10 +3653,12 @@ const Engine = (() => {
       val = valuation(ctx);
     }
     // Eigenkapitalebene: Ist der konstante Schuldenstand als Annahme vertretbar? (Banken und REITs nutzen eigene Modelle)
-    if (!["financial", "reit"].includes(cls.type) && !val.assumptions.useFcff && val.assumptions.dcfBase) {
-      nka = assessNka(ctx, val);
+    // Ohne DCF (z. B. negativer Cashflow) wird dieselbe Wesentlichkeit am Börsenwert geprüft, wenn die Schulden unbekannt oder
+    // unvollständig sind (Audit 2G, Nr. 8): Auch ein Urteil aus den Multiples trüge eine wesentliche Schuldenlücke in sich.
+    if (!["financial", "reit"].includes(cls.type) && !val.assumptions.useFcff && (val.assumptions.dcfBase || !ttm.debtKnown)) {
+      nka = assessNka(ctx, val, !val.assumptions.dcfBase);
       if (!nka.accept) {
-        ctx.nkaInvalid = `Kein innerer Wert: Die Finanzschulden sind ${ttm.debtKnown && !ctx.fyDebtWhy ? "wegen der Finanzierungstochter nicht trennbar" : "nicht vollständig bekannt"}, und der Cashflow nach Zinsen ist ohne belastbare Angaben zur Nettokreditaufnahme kein FCFE (${nka.reasons.join("; ")}).`;
+        ctx.nkaInvalid = !val.assumptions.dcfBase ? `Kein Urteil: Die Finanzschulden sind nicht vollständig bekannt (${nka.reasons.join("; ")}). Ein innerer Wert ist ohnehin nicht berechenbar, und die eigenen Multiples enthalten dieselbe Lücke.` : `Kein innerer Wert: Die Finanzschulden sind ${ttm.debtKnown && !ctx.fyDebtWhy ? "wegen der Finanzierungstochter nicht trennbar" : "nicht vollständig bekannt"}, und der Cashflow nach Zinsen ist ohne belastbare Angaben zur Nettokreditaufnahme kein FCFE (${nka.reasons.join("; ")}).`;
         val = valuation(ctx);
       }
     }
@@ -3800,7 +3830,12 @@ const Engine = (() => {
     const rgV = val.intrinsic || val.relative;
     // Die Schuldenlücke hat einen eigenen Abzug: Die Spannweite wird ohne sie gemessen (Unsicherheit nur einmal, Audit 2D)
     const lowPlain = rgV && rgV === val.intrinsic && isNum(ctx.debtGapLow) && isNum(val.assumptions.lowPlain) ? Math.max(0, val.assumptions.lowPlain) : rgV ? rgV.low : NaN;
-    const width = rgV && rgV.mid > 0 ? (rgV.high - lowPlain) / 2 / rgV.mid : NaN;
+    let width = rgV && rgV.mid > 0 ? (rgV.high - lowPlain) / 2 / rgV.mid : NaN;
+    // Begrenztes Residualgewinnmodell (Audit 2G, Nr. 3): Maßgeblich ist die Spanne der unbegrenzten Werte, mindestens die ausgewiesene. Ist der
+    // unbegrenzte Basiswert nicht endlich, ≤ 0 oder nahe null (unter der Untergrenze) oder ein Szenario nicht endlich, gilt der Höchstabzug.
+    if (A.pbCapNote && val.intrinsic) {
+      width = pbWidth(A.bank.cases.map((c) => c.pbRaw), A.bank.cases.find((c) => c.omega === A.bank.omega).pbRaw, width);
+    }
     // Schulden unbekannt oder unvollständig (M9b, C1): Wesentlichkeit am offenen Betrag = Obergrenze (alle Verbindlichkeiten außer
     // Operating Leases) − belegter Teil. Ohne Obergrenze gilt der volle Abzug. Dieselbe Unsicherheit steckt in der unbekannten
     // Nettokreditaufnahme: Es zählt nur der größere der beiden Abzüge.
@@ -3876,6 +3911,7 @@ const Engine = (() => {
     const caveats = [];
     const vdc = val.verdict;
     if (blockers.length) caveats.push({ kind: "blocker", label: "Keine belastbare Bewertung", text: blockers.join(" ") });
+    if (!blockers.length && A.pbLock) caveats.push({ kind: "pbLock", label: "Residualgewinnmodell außerhalb seines Bereichs", text: A.pbLock });
     if (!blockers.length && ctx.priceLock) caveats.push({ kind: "price", label: "Kein aktueller Kurs", text: ctx.priceLock });
     const noTv = fcfRelevant && A.warn.find((w) => w.code === "noTV");
     if (!blockers.length && noTv) caveats.push({ kind: "noTV", label: "Kein Endwert, kein DCF", text: noTv.text });
@@ -3890,6 +3926,7 @@ const Engine = (() => {
     else if (!blockers.length && val.relLimit) caveats.push({ kind: "break", label: "Strukturbruch", text: `Historische Multiples nur eingeschränkt vergleichbar: ${val.relLimit.reasons.join("; ")}.` });
     if (!blockers.length && isNum(A.tvShare) && A.tvShare > 0.8 && val.intrinsic && !(vdc && vdc.fyLock))
       caveats.push({ kind: "tvShare", label: "Wert hängt am Endwert", text: `${fmtP(A.tvShare, 0)} des operativen Werts stammen aus dem Endwert nach Jahr 10.` });
+    if (!blockers.length && A.pbCapNote) caveats.push({ kind: "pbCap", label: "Modell-KBV begrenzt", text: A.pbCapNote });
     // unwesentliche Schuldenlücke: im pessimistischen Szenario eingerechnet, deshalb letzter Rang
     if (!blockers.length && debtApprox) caveats.push({ kind: "debtApprox", label: "Finanzschulden teilweise geschätzt", text: debtApprox });
 
@@ -3906,7 +3943,7 @@ const Engine = (() => {
   return {
     ffoOf, FFO_RE_TAGS, basesOf, dcfRecord, newerInFacts, changeOf, interimChange, FY_CHANGE, netIncomeBridge, staleText, fyLabel, CONF_NO_VALUE, CONF_NO_COMPARE, analyze, assessDebtGap, assessNka, netBorrowing, DEBT_GAP, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, residualIncome, debtRangeText, ffoNote, CONF, confRamp, RI_PERSIST, RI_YEARS, PB_LIMITS, PB_TOL, pbStatus, solveImpliedRe, fadeAt, targetMargin, MARGIN_REVERSION, solve, amtCagr, parseYahoo, parseStooq, parseFred,
     pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf, interestSourceText, shareBasisOf, shareInstruments, SHARE_KIND_TEXT, checkPretax, interestChain, tsmIncrement,
-    marketStats, ttmOf, flowSeries, revenueAlt, priceStatus, priceCurrency, unsupportedIssuer, PRICE_MAX_AGE_DAYS, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
+    marketStats, ttmOf, flowSeries, revenueAlt, shareGrowth, pbCaps, pbWidth, priceStatus, priceCurrency, unsupportedIssuer, PRICE_MAX_AGE_DAYS, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
 })();
 </script>
@@ -4182,7 +4219,7 @@ const Engine = (() => {
     const pts = res.val.hist.filter((h) => isNum(h[k]) && h[k] > 0 && h[k] < 200).map((h) => ({ label: h.end.slice(0, 4), v: h[k], end: h.end }));
     const cur = (() => {
       const v = res.val, tt2 = res.ttm;
-      if (k === "pe") return tt2.netIncome > 0 ? v.mcap / tt2.netIncome : NaN;
+      if (k === "pe") return tt2.netIncomeCommon > 0 ? v.mcap / tt2.netIncomeCommon : NaN;
       if (k === "evEbit") return tt2.ebit > 0 ? v.ev / tt2.ebit : NaN;
       if (k === "evSales") return tt2.revenue > 0 ? v.ev / tt2.revenue : NaN;
       if (k === "pb") return tt2.equityCommon > 0 ? v.mcap / tt2.equityCommon : NaN;
@@ -4426,6 +4463,8 @@ const Engine = (() => {
       A.invNote && `Beteiligungen von ${fmtM(A.invNote.inv)} (${fmtP(A.invNote.share, 0)} des Börsenwerts) sind im Wert nicht enthalten; Erträge daraus zählen nur, soweit sie als Dividenden im Cashflow ankommen.`,
       A.ddmInvalid && esc(A.ddmInvalid),
       A.bankInvalid && esc(A.bankInvalid),
+      A.pbLock && `⚠ ${esc(A.pbLock)}`,
+      A.pbCapNote && `⚠ ${esc(A.pbCapNote)}`,
       res.cls.finSub && res.cls.finSub.caveat && !res.cls.finSub.balance && esc(res.cls.finSub.caveat),
     ].filter(Boolean);
     // Aktienbasis (Audit F4): eine Basis für Wert je Aktie, Börsenwert, D/E, Reverse-Rechnungen und Multiples
@@ -4508,7 +4547,7 @@ const Engine = (() => {
       }
       if (imp && imp.kind === "pb") return imp.inRange
         ? `Eingepreist: ≈ <b>${fmtP(imp.roeImpl)} Eigenkapitalrendite</b> nach ${imp.N} Jahren und danach (heute ${fmtP(imp.roe5)}, Basisszenario ${fmtP(imp.ref)}, Eigenkapitalkosten ${fmtP(imp.r)}) → ${cmpTxt(imp.roeImpl - imp.ref)}`
-        : `Eingepreiste Eigenkapitalrendite nicht bestimmbar: Markt-KBV ${nf(2).format(imp.pb)} außerhalb des Modellbereichs ${nf(1).format(imp.limits[0])}–${nf(0).format(imp.limits[1])}.`;
+        : `Eingepreiste Eigenkapitalrendite nicht bestimmbar: Markt-KBV ${nf(2).format(imp.pb)} außerhalb des Modellbereichs ${nf(1).format(imp.limits[0])}–${nf(0).format(imp.limits[1])} (dieselben Grenzen wie beim Wert).`;
       if (imp && imp.unsolved) return "Eingepreistes Wachstum nicht bestimmbar: Das Modell erreicht den Börsenwert mit keiner Startwachstumsrate zwischen −50 % und +150 %.";
       const ir = v.impliedR;
       if (ir && ir.status === "ok" && !(vd && vd.unreliable)) return `Eingepreist: ${esc(ir.kind)} von <b>${fmtP(ir.r)}</b> bei unveränderten Umsatz- und Margenannahmen (Modell: ${fmtP(ir.rEq)}).`;
