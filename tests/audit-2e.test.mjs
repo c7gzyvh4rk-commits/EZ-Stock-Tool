@@ -177,13 +177,15 @@ test("N2: DCF auf Geschäftsjahresbasis – Cashflow, Cash, Schulden, Ansprüche
   // derselbe Wert wie ohne jede Angabe nach dem Geschäftsjahresende (Ansprüche und Schulden der neuesten Bilanz fließen nicht ein)
   const g0 = analyze("KO", { gaap: (g) => units(g, /./, (l) => l.filter((e) => e.end <= fy)) }); assert.equal(g0.ttm.end, fy); close(r.val.intrinsic.mid, g0.val.intrinsic.mid, 0.01);
   for (const x of A.bridgeItems) if (x.end) assert.ok(x.end <= fy, `${x.key} ${x.end}`);
-  assert.match(r.val.verdict.sub, /innerer Wert nur auf Basis GJ 2025/); assert.equal(r.caveats[0].kind, "fyBasis"); assert.match(A.fyBasis.text, /operativer Cashflow/); assert.match(A.fyBasis.text, /Nettoverschuldung .* → /); assert.match(A.fyBasis.text, /Aktienzahl/);
+  assert.match(r.val.verdict.sub, /Innerer Wert nur zum 31\.12\.2025 berechenbar/); assert.equal(r.caveats[0].kind, "fyBasis"); assert.match(A.fyBasis.text, /operativer Cashflow/); assert.match(A.fyBasis.text, /Nettoverschuldung .* → /); assert.match(A.fyBasis.text, /Aktienzahl/);
   assert.equal(r.confParts[0][0], "innerer Wert nur auf Geschäftsjahresbasis"); assert.equal(y.end, fy); assert.ok(r.confScore < R.KO.confScore);
 });
-test("N2: wesentliche neue Verschuldung seit dem Geschäftsjahr steht beim Urteil und als Vorbehalt, nicht nur im Rechenweg", () => {
-  const fy = fyOf("KO"), bal = R.KO.ttm.balanceDate, f = (add) => analyze("KO", { gaap: (g) => { dropQ(g, FLOWS.ocf, fy); for (const k of ["LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"]) for (const e of g[k].units.USD) if (e.end === bal) e.val += add; } });
-  const a = f(0), b = f(60 * B); assert.equal(a.val.assumptions.fyBasis.change.material, false); const c = b.val.assumptions.fyBasis;
-  assert.ok(c, "Schuldenstand bleibt bekannt"); assert.equal(c.change.material, true); close(c.change.netDebt1 - a.val.assumptions.fyBasis.change.netDebt1, 60 * B, 1e-9); assert.match(b.val.verdict.sub, /Finanzlage hat sich seither wesentlich verändert/); assert.match(b.caveats[0].label, /Finanzlage seither wesentlich verändert/);
+test("N2: wesentliche neue Verschuldung seit dem Geschäftsjahr sperrt das Urteil und steht als Vorbehalt (MCD, sonst stabil)", () => {
+  // Restprüfung: MCD statt KO, weil KO schon wegen Gewinn und operativem Ergebnis (> 10 %) als wesentlich verändert gilt
+  const fy = fyOf("MCD"), bal = R.MCD.ttm.balanceDate, f = (add) => analyze("MCD", { gaap: (g) => { dropQ(g, FLOWS.sbc, fy); for (const k of Object.keys(g)) if (/^LongTermDebt(Noncurrent|AndCapitalLeaseObligations)?$/.test(k)) for (const e of g[k].units.USD) if (e.end === bal) e.val += add; } });
+  const nd = (r) => r.val.assumptions.fyBasis.change.items.find((x) => x.key === "netDebt");
+  const a = f(0), b = f(60 * B); assert.equal(a.val.assumptions.fyBasis.lock, false); assert.ok(!a.val.verdict.unreliable);
+  close(nd(b).nd[1] - nd(a).nd[1], 60 * B, 1e-9); assert.equal(nd(b).material, true); assert.equal(b.val.verdict.label, "Nicht belastbar bewertbar"); assert.match(b.val.verdict.sub, /wesentlich verändert: Nettoverschuldung/); assert.match(b.caveats[0].label, /wesentlich verändert/);
 });
 test("N2: vollständige Jahresdaten heben eine Schuldensperre am neuesten Stichtag nicht auf (MCD, XOM)", () => {
   for (const [t, from, k] of [["MCD", "2026-09-30", "capex"], ["XOM", "2026-03-31", "tax"]]) {
@@ -218,4 +220,144 @@ test("N1: LongTermDebt + DebtCurrent – nur das langfristige Finance Leasing wi
 });
 test("N5: ohne Aktienzahl kein „NaN Mio. Aktien“ (HLNE)", () => {
   assert.ok(!(R.HLNE.shares > 0)); assert.match(appJs, /res\.shares > 0 \? `÷ \$\{nf\(0\)\.format\(res\.shares \/ 1e6\)\} Mio\. Aktien = Wert je Aktie` : "Wert je Aktie: Aktienzahl nicht ermittelbar"/);
+});
+
+// ======================================================================= Restprüfung – Leasing
+const BAL = "2026-10-31", inst = (val) => ({ units: { USD: [{ end: BAL, val, form: "10-Q", filed: "2026-11-20" }] } });
+const intuDebt = (t) => analyze("INTU", { gaap: (g) => { units(g, new RegExp(DEBT_RE.source + "|^FinanceLeaseLiability"), () => []); for (const [k, v] of Object.entries(t)) g[k] = inst(v * B); } });
+test("Leasing: LongTermDebt + höheres DebtCurrent als Näherung – der kurzfristige Leasingteil zählt nicht doppelt", () => {
+  // LongTermDebt 5 ohne fälligen Teil, DebtCurrent 8 laut Definition inkl. Finance Leasing (kurzfristig 1, langfristig 2)
+  // Schuldenermittlung ohne die anschließende Wesentlichkeitsprüfung der Lücke
+  const debt = (t) => { const f = fx("INTU").facts, g = f.facts["us-gaap"]; units(g, new RegExp(DEBT_RE.source + "|^FinanceLeaseLiability"), () => []); for (const [k, v] of Object.entries(t)) g[k] = inst(v * B); return E.buildFundamentals(f, []).ttm; };
+  const y = debt({ LongTermDebt: 5, DebtCurrent: 8, FinanceLeaseLiabilityNoncurrent: 2, FinanceLeaseLiability: 3 });
+  assert.equal(y.debtStatus, "approx"); assert.equal(y.debt / B, 10); assert.equal(y.flAdded / B, 2);
+  // ohne gemeldete Aufteilung wird nichts addiert, sondern gekennzeichnet
+  const z = debt({ LongTermDebt: 5, DebtCurrent: 8, FinanceLeaseLiability: 3 }); assert.equal(z.debt / B, 8); assert.equal(z.flGap / B, 3);
+});
+test("Leasing: nur der lang- oder nur der kurzfristige Teil gemeldet – Mindestbetrag in den Schulden, fehlender Teil ausgewiesen", () => {
+  for (const [k, miss] of [["FinanceLeaseLiabilityNoncurrent", "kurzfristiger"], ["FinanceLeaseLiabilityCurrent", "langfristiger"]]) {
+    const r = intuDebt({ LongTermDebtNoncurrent: 6, LongTermDebtCurrent: 1, ShortTermBorrowings: 0, [k]: 2 }), y = r.ttm;
+    assert.equal(y.debt / B, 9, k); assert.equal(y.flPartial, true, k); assert.ok(y.flGapB > 0, k); assert.match(y.flGapWhy, new RegExp(miss));
+    assert.ok(r.dataIssues.some((x) => x.startsWith("Finance Leases unvollständig gemeldet")), k); assert.ok(r.confParts.some(([x]) => x === "Finance Leases unvollständig"), k);
+  }
+  const full = intuDebt({ LongTermDebtNoncurrent: 6, LongTermDebtCurrent: 1, ShortTermBorrowings: 0, FinanceLeaseLiabilityNoncurrent: 2, FinanceLeaseLiabilityCurrent: 0 }).ttm; assert.equal(full.debt / B, 9); assert.ok(!full.flPartial);
+});
+
+// ======================================================================= Restprüfung – belegte Datenlücken
+const EQ_ALL = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+test("Datenlücken: Minderheiten folgen aus den beiden Eigenkapital-Tags, wenn die Gleichung beim Unternehmen aufgeht (KO, INTC, XOM)", () => {
+  for (const t of ["KO", "INTC", "XOM"]) {
+    const r = analyze(t, { gaap: (g) => { delete g.MinorityInterest; } }); close(r.ttm.nci, R[t].ttm.nci, 1e-9, t); assert.ok(r.ttm.src.nci.derived, t); assert.match(r.ttm.src.nci.tag, /−/);
+    close(r.val.intrinsic.mid, R[t].val.intrinsic.mid, 1e-6, t); assert.ok(r.confScore <= R[t].confScore + 1e-9, t);
+  }
+  // Gegenfall: Die Gleichung geht an einem Stichtag nicht auf -> keine Herleitung
+  const bad = analyze("INTC", { gaap: (g) => { const u = g.MinorityInterest.units.USD, last = R.INTC.ttm.balanceDate; g.MinorityInterest.units.USD = u.filter((e) => e.end < last && e.end !== last); for (const e of g.MinorityInterest.units.USD) if (e.end === fyOf("INTC")) e.val += 3 * B; } });
+  assert.ok(!(bad.ttm.src.nci && bad.ttm.src.nci.derived)); assert.equal(bad.val.assumptions.claims.nci, 0);
+});
+test("Datenlücken: andere gemeldete Größen belegen die Lücke – Hinweis, kein Ersatz, keine höhere Konfidenz", () => {
+  const cases = [
+    ["TDG", ["RedeemableNoncontrollingInterestEquityCarryingAmount"], /^Bilanzgleichung geht nicht auf/, null],
+    ["JPM", ["PreferredStockValue", "PreferredStockValueOutstanding", "PreferredStockIncludingAdditionalPaidInCapital", "PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount"], /^Buchwert der Vorzugsaktien nicht gemeldet/, "Vorzugsaktien ohne Buchwert"],
+    ["JPM", ["DividendsPreferredStock", "DividendsPreferredStockCash", "PreferredStockDividendsIncomeStatementImpact"], /^Vorzugsdividenden nicht gemeldet, aus/, "Vorzugsdividenden hergeleitet"],
+    ["KO", ["OperatingIncomeLoss"], /^operatives Ergebnis nicht gemeldet, aus/, "operatives Ergebnis hergeleitet"],
+    ["INTC", ["SalesRevenueNet"], /^Umsatz für GJ .* nicht gemeldet, obwohl ein Gewinn/, "Umsatzhistorie lückenhaft"],
+  ];
+  for (const [t, tags, re, part] of cases) {
+    const r = analyze(t, { gaap: (g) => { for (const k of tags) delete g[k]; } }), n = `${t} ${tags[0]}`;
+    assert.ok(r.dataIssues.some((x) => re.test(x)), `${n}: ${r.dataIssues.join(" | ")}`); assert.ok(!R[t].dataIssues.some((x) => re.test(x)), n + ": vollständige Daten ohne Hinweis");
+    if (part) { assert.equal(r.confParts.filter(([k]) => k === part).length, 1, n); assert.ok(r.confScore <= R[t].confScore + 1e-9, n); }
+    else assert.ok(r.confScore <= R[t].confScore + 0.011, n); // TDG: 85 Mio. $ (0,1 % des Börsenwerts) – unwesentlicher Restpunkt
+  }
+});
+test("Zinserträge: fehlend, ausdrücklich 0, unwesentlich und wesentlich werden unterschieden; kein Doppelabzug", () => {
+  const TAG = "InvestmentIncomeInterest", II = /InvestmentIncome|InterestIncome/, part = (r) => r.confParts.filter(([k]) => /Zinserträge/.test(k)), drop = (g) => units(g, II, () => []);
+  const cash = (f) => (g) => { drop(g); for (const k of ["CashAndCashEquivalentsAtCarryingValue"]) for (const e of g[k].units.USD) if (e.end === R.KO.ttm.balanceDate) e.val *= f; };
+  const minor = analyze("KO", { gaap: cash(0.5) }), major = analyze("KO", { gaap: cash(6) });
+  assert.equal(minor.ttm.intIncStatus, "unknown"); assert.ok(minor.ttm.cashAll <= 0.05 * minor.val.mcap); assert.equal(part(minor).length, 0); assert.ok(minor.dataIssues.some((x) => /^Zinserträge nicht gemeldet .* unwesentlich, kein Abzug/.test(x)));
+  assert.ok(major.ttm.cashAll > 0.05 * major.val.mcap); assert.deepEqual(part(major).map(([k]) => k), ["mögliche Zinserträge nicht gemeldet"]); assert.ok(major.dataIssues.some((x) => /nachgewiesen ist das nicht/.test(x)));
+  // ausdrücklich 0 gemeldet: kein Abzug, auch bei hohem Bestand
+  const zero = analyze("KO", { gaap: (g) => { const src = structuredClone(g[TAG]); cash(6)(g); g[TAG] = src; for (const e of src.units.USD) e.val = 0; } });
+  assert.equal(zero.ttm.intIncStatus, "zero"); assert.equal(part(zero).length, 0); assert.ok(!zero.dataIssues.some((x) => /Zinserträge.*nicht/.test(x)));
+  // nur neuere Quartale fehlen: Regel für veraltete Größen, kein zweiter Abzug für Zinserträge
+  const stale = analyze("KO", { gaap: (g) => dropQ(g, II, fyOf("KO")) }); assert.ok(part(stale).length <= 1); assert.ok(!stale.confParts.some(([k]) => k === "mögliche Zinserträge nicht gemeldet"));
+});
+
+// ======================================================================= Restprüfung – Rückfall auf das Geschäftsjahr
+// setzt die Veränderung TTM − Geschäftsjahr einer Stromgröße: laufendes YTD = Vorjahres-YTD + delta(Geschäftsjahreswert)
+const D = 864e5, dd = (a, b) => (Date.parse(b) - Date.parse(a)) / D;
+const setTtm = (g, re, fy, delta) => { for (const k of Object.keys(g)) if (re.test(k)) for (const l of Object.values(g[k].units)) {
+  const full = l.filter((e) => e.start && Math.abs(dd(e.end, fy)) <= 10 && dd(e.start, e.end) > 340).pop(); if (!full) continue;
+  for (const e of l) if (e.start && Math.abs(dd(fy, e.start)) <= 12 && e.end > fy) { const p = l.filter((x) => x.start && Math.abs(dd(x.start, e.start) - 365) <= 14 && Math.abs(dd(x.end, e.end) - 365) <= 14).pop(); if (p) e.val = p.val + delta(full.val); }
+} };
+const CORE = [FLOWS.revenue, FLOWS.opIncome, FLOWS.netIncome, FLOWS.ocf];
+const mcdFy = (d, re = CORE, extra = () => {}) => analyze("MCD", { gaap: (g) => { dropQ(g, FLOWS.sbc, fyOf("MCD")); for (const x of CORE) setTtm(g, x, fyOf("MCD"), (v) => (re.includes(x) ? d * v : 0)); extra(g); } });
+const isLocked = (r, n) => { const v = r.val.verdict; assert.equal(v.label, "Nicht belastbar bewertbar", n); assert.equal(v.unreliable, true, n); assert.equal(v.basis, "none", n); assert.equal(v.dist, undefined, n); assert.equal(r.confidence, "niedrig", n); };
+test("Rückfall: starkes Wachstum sperrt das Urteil; historischer Wert, Datum, Alter und Veränderungen bleiben sichtbar (NVDA, PLTR, KO)", () => {
+  for (const [t, k] of [["NVDA", "sbc"], ["PLTR", "sbc"], ["KO", "sbc"]]) {
+    const r = analyze(t, { gaap: (g) => dropQ(g, FLOWS[k], fyOf(t)) }), F = r.val.assumptions.fyBasis; isLocked(r, t); assert.equal(r.val.verdict.fyLock, true);
+    assert.ok(r.val.intrinsic.low < r.val.intrinsic.mid && r.val.intrinsic.mid < r.val.intrinsic.high, t); assert.match(F.text, /^Historischer DCF-Wert zum \d\d\.\d\d\.\d{4} \(\d+ Monate vor dem Kurs\)/); assert.match(F.text, / → /); assert.match(r.val.verdict.sub, /wesentlich verändert/); assert.equal(r.caveats[0].kind, "fyBasis");
+    assert.ok(![...r.rc.risks, ...r.rc.chances].some((x) => /eingepreist|fairer Spanne|widersprechen sich/.test(x.title)), t); assert.ok(r.val.methods.length, t);
+  }
+});
+test("Rückfall: Plus und Minus gleicher Größe werden gleich behandelt; 10 % ist die Grenze (MCD)", () => {
+  for (const [d, lock] of [[0.02, false], [0.09, false], [0.11, true], [0.4, true]]) for (const s of [1, -1]) {
+    const r = mcdFy(s * d), n = `${s * d}`; assert.equal(r.val.assumptions.fyBasis.lock, lock, n); assert.equal(!!r.val.verdict.unreliable, lock, n);
+    if (!lock) { assert.match(r.val.verdict.sub, /innerer Wert nur auf Basis GJ 2025/); assert.equal(r.confidence, "niedrig"); assert.equal(r.caveats[0].label, "Bewertung auf Geschäftsjahresbasis"); }
+  }
+  for (const re of CORE) for (const s of [1, -1]) isLocked(mcdFy(s * 0.15, [re]), `${re} ${s}`);
+});
+test("Rückfall: negative und nahe null liegende Ausgangswerte ohne Prozentsatz, Vorzeichenwechsel nur bei Wesentlichkeit", () => {
+  const c = E.changeOf, U = 100; assert.equal(E.FY_CHANGE.max, 0.10);
+  assert.deepEqual([c(100, 115, U).pct, c(100, 115, U).material], [true, true]); assert.equal(c(100, 109, U).material, false);
+  let x = c(-50, -20, U); assert.equal(x.pct, false); assert.equal(x.material, true); close(x.rel, 0.3, 1e-9);
+  x = c(-50, -45, U); assert.equal(x.pct, false); assert.equal(x.material, false);
+  x = c(10, 15, U); assert.equal(x.pct, false, "+50 % auf einen Wert nahe null zählen nicht als Prozentsatz"); assert.equal(x.material, false);
+  x = c(-3, 4, U); assert.equal(x.flip, true); assert.equal(x.material, false, "unwesentlicher Vorzeichenwechsel"); x = c(-30, 40, U); assert.equal(x.flip, true); assert.equal(x.material, true);
+  for (const [a, b] of [[100, 130], [10, 15], [-3, 4], [-50, -20]]) assert.equal(c(a, b, U).pct, c(b, a, U).pct, "Richtung egal");
+  assert.equal(c(-50, -20, NaN).known, false, "ohne Bezugsgröße nicht beurteilbar"); assert.equal(c(NaN, 5, U).known, false);
+  // INTC: Gewinn nahe null und Vorzeichenwechsel im operativen Ergebnis -> Text nennt keine Prozentzahl wie +4406 %
+  const r = analyze("INTC", { gaap: (g) => dropQ(g, FLOWS.capex, fyOf("INTC")) }), t = r.val.assumptions.fyBasis.text; isLocked(r, "INTC"); assert.ok(!/[+−]\d{4,} %/.test(t), t); assert.match(t, /Vorzeichenwechsel, Änderung/); assert.match(t, /üblicher Größenordnung/);
+});
+test("Rückfall: DCF ohne Ergebnis – kein ersatzweises Urteil aus den Multiples (INTC)", () => {
+  const r = analyze("INTC", { gaap: (g) => dropQ(g, FLOWS.opIncome, fyOf("INTC")) }); assert.ok(r.val.assumptions.fyBasis); isLocked(r, "INTC"); assert.ok(r.val.relative, "Multiples bleiben als Kontext");
+  if (!r.val.intrinsic) assert.match(r.val.verdict.sub, /^DCF nur zum/);
+});
+test("Rückfall: nicht vergleichbare Zeiträume sind weder Veränderung noch Stabilität (MCD)", () => {
+  // Vorjahres-YTD des Umsatzes fehlt: TTM nicht bildbar, also nicht beurteilbar
+  const fy = fyOf("MCD"), r = mcdFy(0, CORE, (g) => units(g, FLOWS.revenue, (l) => l.filter((e) => !(e.start && e.end < fy && e.end > "2025-02-01" && dd(e.start, e.end) < 330)))), c = r.val.assumptions.fyBasis.change;
+  assert.equal(c.items.find((x) => x.key === "revenue").known, false); assert.equal(c.changed.length, 0); isLocked(r, "MCD"); assert.match(r.val.verdict.sub, /nicht belastbar beurteilbar.*Umsatz/); assert.equal(r.caveats[0].label, "Entwicklung seit dem Geschäftsjahr nicht beurteilbar");
+});
+test("Rückfall: fehlende Nebengröße bei stabiler Entwicklung sperrt nicht (MCD, DECK)", () => {
+  for (const t of ["MCD", "DECK"]) for (const k of ["sbc", "capex", "tax"]) { const r = analyze(t, { gaap: (g) => dropQ(g, FLOWS[k], fyOf(t)) }); assert.ok(r.val.assumptions.fyBasis, `${t} ${k}`); assert.ok(!r.val.verdict.unreliable, `${t} ${k}`); assert.equal(r.confidence, "niedrig", `${t} ${k}`); }
+});
+test("Rückfall: schrittweiser Datenverlust in allen Kombinationen gibt ein gesperrtes Urteil nie zurück (KO, XOM, MCD, O, JPM)", () => {
+  const P = { revenue: FLOWS.revenue, op: /^OperatingIncomeLoss$|^IncomeLossFromContinuingOperationsBefore/, ni: FLOWS.netIncome, ocf: FLOWS.ocf, neben: /ShareBasedCompensation$|^AllocatedShareBased|^PaymentsToAcquire(Property|Productive)|^IncomeTaxExpenseBenefit$|^PaymentsOfDividends/, bilanz: null }, ks = Object.keys(P);
+  let locks = 0;
+  for (const t of ["KO", "XOM", "MCD", "O", "JPM"]) {
+    const fy = fyOf(t), st = [];
+    for (let m = 0; m < 1 << ks.length; m++) {
+      const v = analyze(t, { gaap: (g) => ks.forEach((k, i) => { if (m >> i & 1) units(g, P[k] || /./, (l) => l.filter((e) => !(e.end > fy && (P[k] ? e.start : !e.start)))); }) }).val.verdict;
+      st.push({ lock: !!(v && v.fyLock), judged: !!v && !v.unreliable });
+    }
+    for (let m = 0; m < st.length; m++) if (st[m].lock) { locks++; for (let i = 0; i < ks.length; i++) assert.ok(!st[m | 1 << i].judged, `${t}: ohne ${ks.filter((_, j) => m >> j & 1).join("+")} gesperrt, zusätzlich ohne ${ks[i]} wieder ein Urteil`); }
+    assert.equal(st[st.length - 1].judged, false, t + ": ohne jede neuere Zahl kein Urteil");
+  }
+  assert.ok(locks > 100);
+});
+test("Rückfall: alle neueren Quartale fehlen – neuere Einreichung bzw. andere Tags belegen das; Jahresabschluss als neueste Einreichung bleibt unverändert", () => {
+  for (const t of ["KO", "MCD"]) { const fy = fyOf(t), r = analyze(t, { gaap: (g) => units(g, /./, (l) => l.filter((e) => e.end <= fy)) }); assert.equal(r.ttm.end, fy); isLocked(r, t); assert.match(r.val.verdict.sub, /nicht belastbar beurteilbar/); assert.deepEqual(r.val.assumptions.fyBasis.stale, ["report"]); }
+  // JPM: keine Einreichungsliste in der Fixture, das Deckblatt des 10-Q genügt als Beleg
+  const j = analyze("JPM", { gaap: (g) => units(g, /./, (l) => l.filter((e) => e.end <= fyOf("JPM"))) }); isLocked(j, "JPM");
+  for (const t of ["TDG", "AAPL"]) { assert.equal(R[t].val.assumptions.fyBasis, undefined, t); assert.ok(!R[t].val.verdict.unreliable, t); }
+});
+test("Rückfall: ein älterer Zwischenstand belegt eine wesentliche Veränderung, aber keine Stabilität bis heute (XOM)", () => {
+  // Daten bis 31.03.2026, neueste Einreichung 30.06.2026: Gewinn −12 % ist belegt, der Umsatz (+1 %) danach nicht beurteilbar
+  const r = analyze("XOM", { gaap: (g) => dropQ(g, FLOWS.tax, fyOf("XOM")) }), c = r.val.assumptions.fyBasis.change, it = (k) => c.items.find((x) => x.key === k); isLocked(r, "XOM");
+  assert.equal(c.to, "2026-06-30"); assert.equal(it("netIncome").material, true); assert.equal(it("netIncome").asOf, "2026-03-31"); assert.equal(it("revenue").known, false);
+  assert.match(r.val.verdict.sub, /Nettogewinn .*nur bis 31\.03\.2026 gemeldet/); assert.match(r.val.verdict.sub, /nicht belastbar beurteilbar.*Umsatz/);
+});
+test("Rückfall: Heuristik als nicht validiert ausgewiesen, Variante C nur als spätere Möglichkeit", () => {
+  if (process.env.ENGINE_HTML) return;
+  for (const f of ["README.md", "docs/vergleich-2026-12-korrektur-2e.md"]) assert.match(fs.readFileSync(path.join(root, f), "utf8").replace(/\s+/g, " "), /dokumentierte, empirisch nicht validierte Heuristik/, f);
+  const md = fs.readFileSync(path.join(root, "README.md"), "utf8"); assert.ok(md.indexOf("neue Modellannahme") > md.indexOf("Nächste Schritte"));
 });

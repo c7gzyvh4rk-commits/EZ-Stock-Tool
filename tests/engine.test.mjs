@@ -755,10 +755,17 @@ test("Prüfregel Einheit/Stichtag: fremde Währung und veraltete Werte werden ni
   const fE = structuredClone(fx("INTC").facts);
   const mi = fE.facts["us-gaap"].MinorityInterest;
   mi.units = { EUR: mi.units.USD };
+  // Seit Audit 2E folgt der Anteil sonst aus den beiden Eigenkapital-Tags; hier geht es um den Tag selbst
+  const EQ_ALL = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+  const viaEquity = runWith("INTC", { facts: structuredClone(fE) });
+  assert.equal(viaEquity.val.assumptions.claims.nci, base.val.assumptions.claims.nci);
+  assert.ok(viaEquity.ttm.src.nci.derived);
+  delete fE.facts["us-gaap"][EQ_ALL];
   const rE = runWith("INTC", { facts: fE });
   assert.equal(rE.val.assumptions.claims.nci, 0);
   // Stichtag: letzter Wert ein Quartal vor dem Bilanzstichtag -> nicht abgezogen, Datenhinweis (wesentlich)
   const fS = structuredClone(fx("INTC").facts);
+  delete fS.facts["us-gaap"][EQ_ALL];
   fS.facts["us-gaap"].MinorityInterest.units.USD = fS.facts["us-gaap"].MinorityInterest.units.USD.filter((e) => e.end < "2026-09-01");
   const rS = runWith("INTC", { facts: fS });
   assert.equal(rS.val.assumptions.claims.nci, 0);

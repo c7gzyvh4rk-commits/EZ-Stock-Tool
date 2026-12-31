@@ -4,6 +4,8 @@ Umgesetzt sind die vier Auflagen des Abschlussaudits. Ausgangsstand ist `2397acc
 
 Nicht geändert: RONIC, Marktrisikoprämie, Margen- und Wachstumsannahmen, Bewertungsstichtag-Konvention (M8). Keine Regel wurde an bisherige Ergebnisse angepasst.
 
+Die Umsetzung besteht aus zwei Schritten: den vier Auflagen (`0f79a66`, Abschnitte 1 bis 4) und der **Restprüfung** (Abschnitt 5). Die Restprüfung berichtigt drei Aussagen des ersten Schritts. Die betroffenen Stellen sind gekennzeichnet.
+
 ## 1. Befunde und Regeln
 
 | Befund | Stand 2D | Stand 2E |
@@ -32,7 +34,7 @@ Die Höchstabzüge sind eine **konservative, empirisch nicht validierte Heuristi
 **N2, Periodenbasis.** Reicht eine Größe nicht bis zum TTM-Ende, rechnet nur die betroffene Berechnung mit dem letzten Geschäftsjahr. Beim DCF gehören dann Cashflow, Cash, Schulden, Ansprüche, Prognosebeginn und Abzinsung zum Geschäftsjahresende.
 
 - Die Schulden werden zuerst am neuesten Bilanzstichtag geprüft. Sind sie dort unbekannt, bleibt es dabei, auch wenn der Jahresabschluss vollständig ist.
-- Nettoverschuldung, Ansprüche und Aktienzahl werden mit der neuesten Bilanz verglichen und beziffert. Über 10 % (vorhandene Schwelle `DEBT_GAP.max`) oder wenn der Vergleich nicht möglich ist, steht der Hinweis beim Urteil.
+- Nettoverschuldung, Ansprüche und Aktienzahl werden mit der neuesten Bilanz verglichen und beziffert. *Überholt durch die Restprüfung:* Bei wesentlicher Veränderung oder fehlender Vergleichbarkeit gibt es kein Urteil mehr, und der Vergleich umfasst auch Umsatz, Ergebnis und Cashflow (Abschnitt 5.3).
 
 ## 2. Vergleich der Fixtures
 
@@ -48,14 +50,16 @@ Alle inneren Werte, Spannen, Multiples und Urteile der 15 Fixtures und von `O-er
 | PLTR | Shareholder Yield | 0,02 % (gemischt) | 0,02 % (GJ 2025) | N2: Rückkäufe enden 2025 |
 | INTC | Shareholder Yield | gemischt | GJ 2025 | N2: Dividenden enden 2025 |
 | INTC | Dividendenrendite | 0 % | nicht ermittelbar | N2: nach dem Geschäftsjahr 2025 keine Angabe gemeldet, keine stillschweigende 0 |
+| XOM | Konfidenz | 1,42 niedrig | 1,17 niedrig | Restprüfung: operatives Ergebnis nie gemeldet, aus dem Vorsteuergewinn hergeleitet (0,25) |
 | HLNE | Zeile „Wert je Aktie“ | „÷ NaN Mio. Aktien“ | „Aktienzahl nicht ermittelbar“ | N5 |
 
 Das KGV von O ist trotz der Berichtigung nur bedingt aussagekräftig: Abschreibungen auf Immobilien drücken den Gewinn, maßgeblich ist P/FFO.
 
 ## 3. Tests
 
-- `tests/audit-2e.test.mjs`: 23 neue Tests. An der Engine von `2397acc` schlagen 22 fehl. Einer besteht dort: das NVDA-Gegenbeispiel, denn es belegt eine Eigenschaft des unveränderten Modells. Ein Teil der übrigen scheitert dort schon daran, dass neue Felder fehlen.
-- `npm test`: 229 von 229 bestanden (vorher 206 von 206).
+- `tests/audit-2e.test.mjs`, erster Schritt: 23 neue Tests. An der Engine von `2397acc` schlagen 22 fehl. Einer besteht dort: das NVDA-Gegenbeispiel, denn es belegt eine Eigenschaft des unveränderten Modells. Ein Teil der übrigen scheitert dort schon daran, dass neue Felder fehlen.
+- `npm test`: nach dem ersten Schritt 229 von 229 (vorher 206 von 206), nach der Restprüfung 245 von 245.
+- Restprüfung: 15 weitere Tests in `tests/audit-2e.test.mjs` und ein Zufallstest in `tests/schulden-zufall.test.mjs`. An der Engine von `0f79a66` schlagen 14 der 16 fehl. Die übrigen sind Gegenproben: Fehlende Nebengrößen sperren das Urteil auch jetzt nicht, und die Texte von README und Doku werden dort nicht geprüft.
 
 Angepasste ältere Testaussagen:
 
@@ -64,30 +68,95 @@ Angepasste ältere Testaussagen:
 | 2D, C3 (O) | Gewinn endet 2026-09-30 statt 2025-12-31 | Die alte Aussage hielt den Befund N2 fest |
 | 2D, `noDebtNumber`; 2C, M9b | auch der Posten „Wesentliche Schuldenlücke“ gilt als Schuldenabzug | N4: Die Sperre ist der einzige Posten |
 | 2C, M7 (PLTR) | der Abzug der Lücke selbst bleibt 0,25, der Posten beträgt 1 | N4: Der Vergleich über EV/Umsatz fehlt |
+| 2E, DCF auf Geschäftsjahresbasis (KO) | Urteilstext „Innerer Wert nur zum 31.12.2025 berechenbar“ | Restprüfung: KO ist seither wesentlich verändert, also kein Urteil |
+| 2E, neue Verschuldung seit dem Geschäftsjahr | MCD statt KO | Restprüfung: KO ist schon ohne neue Schulden wesentlich verändert (Gewinn +12 %) und taugt nicht mehr als stabiler Ausgangsfall |
+| Engine, Einheit/Stichtag (INTC, Minderheiten) | Eigenkapital-Tag inkl. Minderheiten zusätzlich entfernt | Restprüfung: Die Minderheiten folgen sonst aus den Eigenkapital-Tags |
 | Engine, „Bereits im Cashflow“ (KO) | erfundene Ausschüttungen auch unterjährig | N2: Nur mit Jahreswerten rechnet das DCF auf Geschäftsjahresbasis |
 
 ## 4. Weitere Prüfungen
 
-| Prüfung | 2D | 2E |
+| Prüfung | 2D | `0f79a66` | nach der Restprüfung |
+|---|---|---|---|
+| Gegentests des Audits | 30 von 31 | 31 von 31 | 31 von 31 |
+| 6.000 verschiedene zufällige Schuldenstrukturen: Schulden doppelt gezählt | 88 | 10 | 0 |
+| dieselben: Leasing ohne Kennzeichen falsch | 250 | 172 | 0 |
+| 77 historische Bilanzstände: Urteil aus Multiples trotz Schuldensperre | 8 | 0 | 0 |
+| 1.245 Datenverluste (jeder Tag einzeln, ganz oder nur neuere Quartale): Konfidenz steigt | 56, davon 12 mit Stufenwechsel | 15, kein Stufenwechsel | 8, kein Stufenwechsel |
+| 140 Fälle „neuere Quartale einer Stromgröße fehlen“: Konfidenz steigt | 13 | 0 | 0 |
+| schrittweiser Datenverlust, 512 Kombinationen je Fixture (15 Fixtures): gesperrtes Urteil kehrt zurück | – | – | 0 |
+| Konsistenz und Rückrechnung | 69 von 69 | 69 von 69 | 69 von 69 |
+| Browser: 16 Fixture-Läufe, Anzeige gegen Rechenkern | 853 Abgleiche, 0 Abweichungen | 859 Abgleiche, 0 Abweichungen | 864 Abgleiche, 0 Abweichungen |
+| Browser: 9 Szenarien mit fehlenden Daten | – | kein „NaN“, keine Konsolenfehler | kein „NaN“, keine Konsolenfehler |
+
+> **Berichtigung (Zufallsfälle):** Der erste Stand dieses Dokuments nannte „4.000 zufällige Schuldenstrukturen“ mit 35 → 0 doppelten und 49 → 14 nicht gekennzeichneten Leasingfällen. Diese Zahlen sind überholt. Der Zufallsgenerator des Prüfskripts wiederholte sich nach 10.466 Zügen, die Fälle waren also großenteils dieselben, und tatsächlich blieben mehr Fehler offen. Der neue Test nutzt mulberry32, zählt nur verschiedene Fälle und prüft auch Finance Leases, von denen nur der kurzfristige Teil gemeldet ist.
+
+Die 77 Bilanzstände messen nur den Mechanismus. Sie sind kein Backtest und keine Validierung der Urteile. Gegenüber 2D ändern sich nach der Restprüfung 14 Urteile (nach dem ersten Schritt 13). Neu ist TDG zum 29.03.2025: Dort fehlen in der Fixture Quartale, der Wert gilt nur zum 30.09.2024, und die Rückfallregel gibt kein Urteil aus. Für diese Prüfung wird auch die Einreichungsliste auf den damaligen Stand gekürzt, sonst meldet sie künstlich eine fehlende neuere Einreichung.
+
+## 5. Restprüfung
+
+Alle inneren Werte, Spannen, Multiples und Urteile der 15 vollständigen Fixtures und von `O-ergaenzt` bleiben gegenüber `0f79a66` unverändert. Einzige Änderung der Konfidenz: XOM 1,42 → 1,17.
+
+### 5.1 Finance Leasing
+
+| Muster | bisher | jetzt |
 |---|---|---|
-| Gegentests des Audits | 30 von 31 | 31 von 31 (Nr. 19: Suchmuster um den neuen Postennamen ergänzt) |
-| 4.000 zufällige Schuldenstrukturen: doppelt gezähltes Leasing bei Status „gemeldet“ | 35 | 0 |
-| dieselben: Leasing ohne Kennzeichen falsch | 49 | 14 |
-| 77 historische Bilanzstände: Urteil aus Multiples trotz Schuldensperre | 8 | 0 |
-| 1.245 Datenverluste (jeder Tag einzeln, ganz oder nur neuere Quartale): Konfidenz steigt | 56, davon 12 mit Stufenwechsel | 15, kein Stufenwechsel |
-| 140 Fälle „neuere Quartale einer Stromgröße fehlen“: Konfidenz steigt | 13 | 0 |
-| Konsistenz und Rückrechnung | 69 von 69 | 69 von 69 |
-| Browser: 16 Fixture-Läufe, Anzeige gegen Rechenkern | 853 Abgleiche, 0 Abweichungen | 859 Abgleiche, 0 Abweichungen, kein „NaN“, keine Konsolenfehler |
-| Browser: 9 Szenarien mit fehlenden Daten (u. a. INTU, MCD, PLTR) | – | kein „NaN“, keine Konsolenfehler |
+| `LongTermDebt` + höheres `DebtCurrent`, Status „Näherung“ | Leasing voll addiert, obwohl `DebtCurrent` den kurzfristigen Teil enthält | nur der langfristige Teil wird addiert; ohne gemeldete Aufteilung nichts, dafür ein Hinweis |
+| nur der langfristige Teil gemeldet | kurzfristiger Teil fehlt ohne Hinweis | Mindestbetrag; fehlender Teil mit Schätzgröße (Höchstwert der letzten 3 Jahre) und Obergrenze ausgewiesen, nicht addiert |
+| nur der kurzfristige Teil gemeldet | Leasing ganz ignoriert | ebenso |
 
-Die 77 Bilanzstände messen nur den Mechanismus. Sie sind kein Backtest und keine Validierung der Urteile.
+Keine der Fixtures enthält die getrennten Tags. `tools/make-fixture.mjs` sortierte sie bisher aus; die Liste ist ergänzt, die Fixtures wurden nicht neu abgerufen.
 
-## 5. Verbleibende Einschränkungen
+### 5.2 Datenlücken
 
-- **Spurlos fehlende Tags.** Fehlt ein Tag in allen Jahren, sieht das Unternehmen aus wie eines ohne diesen Posten. In 14 der 1.245 Fälle steigt die Konfidenz dadurch leicht, höchstens um 0,12 Punkte und ohne Stufenwechsel: KO (CommercialPaper +0,12; Minderheiten, operatives Ergebnis, Zinserträge), INTC (Minderheiten +0,12; Wertpapiere, alter Umsatz-Tag), XOM (Minderheiten, Pensionen je +0,07), JPM (Vorzugsaktien, Vorzugsdividenden), NVDA, TDG und MCD (je +0,01). Die Vorgabe „Datenverlust erhöht nie die Punkte“ ist hier nicht vollständig erfüllt.
-- **XOM ohne die Quartalswerte der durchschnittlichen Aktienzahl:** +0,01 Punkte. Der Höchstabzug für die Aktienbasis gilt dort schon; der Rest kommt aus der etwas anderen Aktienzahl.
-- **Geschäftsjahresbasis ist älter.** Bei schnellem Wachstum kann sich das Urteil ändern: NVDA ohne Umsatz-Quartale ergibt 94 statt 131 $ und „Teuer“ statt „Fair bewertet“. Die Konfidenz ist dann immer „niedrig“, und der Vorbehalt steht direkt beim Urteil.
+> **Berichtigung (fehlende Tags):** Der erste Stand sagte, ein in allen Jahren fehlender Tag sei nicht von einem Unternehmen ohne diesen Posten zu unterscheiden. Das war zu weit gefasst. In 7 der 15 Fälle ließ sich die Lücke aus anderen gemeldeten Größen erkennen oder sogar exakt schließen.
+
+- **Minderheiten** folgen aus der Definition: Eigenkapital inkl. Minderheiten − Eigenkapital der Aktionäre, gleicher Stichtag. Voraussetzung ist, dass die Gleichung an allen prüfbaren Stichtagen des Unternehmens aufgeht (KO, INTC, XOM). Bei BRK-B und F geht sie nicht überall auf, dort wird nichts hergeleitet. Bei INTC ging es um 16,6 Mrd. $: Ohne den Tag stieg der Wert bisher unbemerkt von 14,4 auf 17,5 $.
+- **Gekennzeichnet, nicht geschätzt:** Rest der Bilanzgleichung, Vorzugsaktien ohne Buchwert, hergeleitete Vorzugsdividenden, aus dem Vorsteuergewinn hergeleitetes operatives Ergebnis, Jahre mit Gewinn ohne Umsatz. Der Abzug folgt den vorhandenen Mustern.
+- **Zinserträge:** Barmittel allein belegen keine Zinserträge. Ausdrücklich 0 → kein Abzug. Nicht gemeldet und Bestand bis 5 % des Börsenwerts → „unwesentlich“, kein Abzug. Darüber → Abzug nach der möglichen Doppelzählung, beschriftet als nicht nachgewiesen. Fehlen nur neuere Quartale, gilt die Regel für veraltete Größen; ein zweiter Abzug entsteht nicht.
+
+### 5.3 Rückfall auf das Geschäftsjahr
+
+Der Rückfall ist periodengleich, aber bei schnellem Wandel überholt. Ohne einzelne Quartale wich der Wert bei NVDA um −28 %, PLTR −52 %, KO −27 % und INTC −18 % vom vollen Wert ab oder entfiel ganz (INTC).
+
+**Regel:** Rechnet das Modell für den inneren Wert auf Geschäftsjahresbasis und ist seither eine wesentliche Veränderung nachgewiesen **oder** die Entwicklung nicht belastbar beurteilbar, lautet das Urteil „Nicht belastbar bewertbar“, ohne Ersatzurteil aus den Multiples. Der Wert bleibt mit Spanne, Stichtag, Alter und bekannten Veränderungen als historischer Wert sichtbar. Kerngrößen, Maßstäbe und Ausnahmen stehen in der README.
+
+Die Schwelle von 10 % (vorhandene Konstante `DEBT_GAP.max`) und die Hälfte-Regel für Werte nahe null sind eine **dokumentierte, empirisch nicht validierte Heuristik**.
+
+| Fixture ohne neuere Quartale einer DCF-Größe | Wert GJ statt TTM | bisher | jetzt | Grund |
+|---|---|---|---|---|
+| NVDA | 94,0 statt 130,9 $ | „Teuer“ | kein Urteil | Umsatz +40 %, Gewinn +61 % |
+| PLTR | 11,0 statt 22,7 $ | „Deutlich teuer“ | kein Urteil | Umsatz +63 %, Gewinn +126 % |
+| KO | 33,0 statt 45,4 $ | „Deutlich teuer“ | kein Urteil | operatives Ergebnis +11 %, Gewinn +12 % |
+| INTC | 11,8 $ oder kein Wert statt 14,4 $ | „Deutlich teuer“ | kein Urteil | Umsatz +13 %, Gewinn und operatives Ergebnis |
+| XOM | 85,7 statt 84,8 $ | „Deutlich teuer“ | kein Urteil | Gewinn −12 %, neueste Einreichung fehlt in den Daten |
+| O (Dividenden) | 72,6 statt 71,7 $ | „Fair bewertet“ | kein Urteil | Gewinn +28 %, Dividende nicht vergleichbar |
+| MCD, DECK: nur Nebengröße fehlt | 162,4 / 158,7 $ | wie voll | Urteil bleibt, „niedrig“ | alle Kerngrößen stabil (höchstens 7 %) |
+| MCD, DECK: Kerngröße fehlt | 162,4 / 158,7 bis 164,1 $ | wie voll | kein Urteil | Entwicklung nicht beurteilbar |
+
+**Datenverlust gibt ein gesperrtes Urteil nie zurück.** Geprüft an 9 Datengruppen in allen 512 Kombinationen je Fixture. Dabei fiel ein Fehler der ersten Fassung auf: Fehlten bei JPM alle ausgewerteten Größen, galt der Jahresabschluss wieder als aktuell, weil die Fixture keine Einreichungsliste hat. Jetzt genügt als Beleg für neuere Zahlen auch eine andere Stromgröße oder das Deckblatt eines 10-Q.
+
+Das Bankenmodell (JPM) rechnet mit dem neuesten Buchwert und dem ROE der Geschäftsjahre. Fehlen dort nur Gewinn-Quartale, ist das kein Rückfall, und Wert und Urteil bleiben gleich.
+
+### 5.4 Deployment
+
+> **Berichtigung (Cloudflare):** Die README sagte, jeder Push löse ein Deployment aus. Laut Cloudflare-Doku geht nur der im Dashboard eingestellte Produktionsbranch live, andere Branches bauen eine Vorschau. Welcher Branch für dieses Projekt eingestellt ist, wurde nicht geprüft, weil es nur im Dashboard steht. Die Build-Pfade der bisherigen Läufe sprechen für eine Vorschau, sind aber keine Bestätigung.
+
+## 6. Verbleibende Einschränkungen
+
+- **8 von 1.245 Datenverlusten erhöhen die Konfidenz noch leicht**, höchstens um 0,12 Punkte und ohne Stufenwechsel. Die Vorgabe „Datenverlust erhöht nie die Punkte“ ist hier nicht vollständig erfüllt:
+
+| Fall | Anstieg | warum offen |
+|---|---|---|
+| KO ohne `CommercialPaper` | +0,12 | kein Beleg; die Schätzgröße der Schuldenlücke fällt mit der Historie |
+| XOM ohne Pensionsverbindlichkeit | +0,07 | kein Beleg; sieht aus wie ein Unternehmen ohne Pensionen |
+| INTC ohne kurzfristige Wertpapiere | +0,06 | Ersatz-Tag umfasst auch langfristige Wertpapiere; das ist zulässig (NVDA und KO melden nur ihn) und belegt keine Lücke. Der Wert steigt dadurch |
+| KO, NVDA ohne Zinserträge | +0,04 / +0,01 | Bestand bis 5 % des Börsenwerts, als unwesentlich gekennzeichnet |
+| TDG ohne kündbare Minderheiten | +0,01 | gekennzeichnet; 85 Mio. $ sind 0,1 % des Börsenwerts |
+| MCD ohne Finance Leasing | +0,01 | kein Beleg |
+| XOM ohne Quartale der Aktienzahl | +0,01 | Höchstabzug für die Aktienbasis gilt schon |
+
+- **Fehlt der innere Wert aus einem anderen Grund** (z. B. Capex in keinem Jahr gemeldet), stützt sich das Urteil weiterhin auf die Multiples, mit niedriger Konfidenz. Die Restprüfung ändert das nicht.
 - **Strengere Folge bei INTU:** Fehlen dort neuere Quartale von DCF-Größen, sperrt die Schuldenlücke den inneren Wert. Die Schulden zum Geschäftsjahresende 2026 sind für sich nicht vollständig bekannt, und ohne DCF-Bezug misst die Prüfung am niedrigeren Börsenwert.
-- **14 von 4.000 Zufallsfällen:** Wird nur ein Teil des Finance Leasings gemeldet, fehlt der andere ohne Kennzeichen. In 8 weiteren Fällen mit Status „Näherung“ wird Leasing doppelt gezählt. Beides bestand schon vorher.
-- **Höchstabzüge** sind Setzungen, siehe Abschnitt 1.
+- **Kein Urteil nach verspäteten Daten:** Liegt eine neuere Einreichung vor, deren Zahlen die SEC-Schnittstelle noch nicht liefert, und fällt das TTM dadurch auf das Geschäftsjahr zurück, gibt es bis zur Aktualisierung kein Urteil.
+- **Höchstabzüge und Schwellen** sind Setzungen, siehe Abschnitte 1 und 5.3. Variante C (fehlende Nebengrößen schätzen) steht nur als mögliche spätere Verbesserung in der README.
 - Auflagen 5 und 6 des Abschlussaudits sind nicht Teil dieser Änderung.

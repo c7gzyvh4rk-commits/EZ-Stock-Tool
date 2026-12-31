@@ -1,0 +1,58 @@
+// Eigenschaftstest der Schuldenermittlung (Audit 2E, Restprüfung): zufällige „wahre“ Schulden, daraus widerspruchsfreie XBRL-Tags,
+// zufällig ausgelassen. Geprüft wird: nichts doppelt gezählt, keine Lücke ohne Kennzeichen, Höchstbeträge nicht zu klein.
+// Der Zufallsgenerator ist mulberry32; die Fälle sind nachweislich verschieden (ein früherer Generator wiederholte sich nach 10.466 Zügen).
+// Gegen einen anderen Stand: ENGINE_HTML=alt.html node --test tests/schulden-zufall.test.mjs · mehr Fälle: SCHULDEN_N=6000 SCHULDEN_SEED=1
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const html = fs.readFileSync(process.env.ENGINE_HTML || path.join(here, "..", "public", "index.html"), "utf8");
+const E = new Function(html.match(/<script id="engine">([\s\S]*?)<\/script>/)[1] + "; return Engine;")();
+const N = Number(process.env.SCHULDEN_N || 6000), SEED = Number(process.env.SCHULDEN_SEED || 1), END = "2026-10-02";
+const mulberry32 = (seed) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const KEEP = ["Assets", "AssetsCurrent", "Liabilities", "LiabilitiesCurrent", "StockholdersEquity", "NetIncomeLoss", "Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"];
+
+function worlds(n, seed) {
+  const rnd = mulberry32(seed), facts = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "KO.json"), "utf8")).facts, src = facts.facts["us-gaap"];
+  const fixed = {};
+  for (const t of KEEP) if (src[t]) fixed[t] = { units: Object.fromEntries(Object.entries(src[t].units).map(([u, l]) => [u, l.filter((e) => e.end >= "2023")])) };
+  const seen = new Set(), bad = {}, status = {}, add = (k, x) => { (bad[k] = bad[k] || []).push(x); };
+  let runs = 0;
+  while (runs < n) {
+    const amt = (p) => (rnd() < p ? 0 : Math.round(rnd() * 40) * 1e8 + 1e8);
+    // a langfristig, b fälliger Teil, c kurzfristige Schulden; fn/fc lang- und kurzfristiges Finance Leasing
+    const a = amt(0.2), b = amt(0.3), c1 = amt(0.4), c2 = amt(0.6), c = c1 + c2, fn = amt(0.4) / 4, fc = fn ? Math.round(fn / 5) : 0;
+    const truth = a + b + c, truthFl = truth + fc + fn, lease = rnd() < 0.5; // Emittent nutzt Tags inkl. Leasing
+    const all = { ...(lease ? { LongTermDebtAndCapitalLeaseObligations: a + fn, LongTermDebtAndCapitalLeaseObligationsCurrent: b + fc } : { LongTermDebtNoncurrent: a, LongTermDebtCurrent: b, LongTermDebt: a + b }),
+      DebtCurrent: b + c + fc, ShortTermBorrowings: c, CommercialPaper: c1, OtherShortTermBorrowings: c2, DebtInstrumentCarryingAmount: a + b, FinanceLeaseLiabilityCurrent: fc, FinanceLeaseLiabilityNoncurrent: fn, FinanceLeaseLiability: fc + fn };
+    const sel = Object.fromEntries(Object.entries(all).filter(() => rnd() < 0.5)), id = JSON.stringify([sel, truthFl]);
+    if (seen.has(id)) continue; // nur verschiedene Fälle zählen
+    seen.add(id); runs++;
+    const g = { ...fixed };
+    for (const [t, v] of Object.entries(sel)) g[t] = { units: { USD: [{ end: END, val: v, accn: "x", fy: 2026, fp: "Q3", form: "10-Q", filed: "2026-10-28" }] } };
+    const t = E.buildFundamentals({ ...facts, facts: { ...facts.facts, "us-gaap": g } }, []).ttm, st = t.debtStatus;
+    status[st] = (status[st] || 0) + 1;
+    const fl = ["FinanceLeaseLiability", "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"].some((k) => sel[k] > 0), flagged = t.flGap > 0 || t.flPartial, known = ["reported", "approx"].includes(st);
+    const gapB = Number.isFinite(t.flGapB) ? t.flGapB : t.flGap || 0, x = `${id} → ${st} ${t.debt} flGap ${t.flGap}`;
+    if (st === "zero" && truth > 0) add("unbelegte Null", x);
+    if (known && t.debt > truthFl + 1) add("Doppelzählung", x);
+    if (st === "reported" && t.debt < truth - 1) add("gemeldet, aber zu niedrig", x);
+    if (st === "reported" && fl && !flagged && Math.abs(t.debt - truthFl) > 1) add("Finance Leasing falsch ohne Kennzeichen", x);
+    if (st === "reported" && fl && flagged && t.debt + gapB < truthFl - 1) add("Höchstbetrag des Finance Leasings zu klein", x);
+    if (st === "approx" && t.debtGap.B + t.debt < truth - 1) add("Obergrenze der Schuldenlücke zu klein", x);
+    if (["partial", "unknown"].includes(st) && t.debtPart > truthFl + 1) add("Mindestbetrag über der Wahrheit", x);
+    if (["partial", "unknown"].includes(st) && t.debtBound < truth - 1) add("Höchstbetrag der Schulden zu klein", x);
+  }
+  return { bad, status, distinct: seen.size };
+}
+
+test(`Schulden: ${N} verschiedene Zufallsfälle ohne Doppelzählung und ohne Lücke ohne Kennzeichen`, () => {
+  const w = worlds(N, SEED);
+  assert.equal(w.distinct, N);
+  for (const k of ["reported", "approx", "partial"]) assert.ok(w.status[k] > 0.02 * N, `Status ${k} kommt vor: ${w.status[k]}`);
+  assert.deepEqual(Object.fromEntries(Object.entries(w.bad).map(([k, l]) => [k, [l.length, l[0]]])), {});
+});

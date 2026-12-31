@@ -47,6 +47,7 @@ const KEEP_EXTRA = [
   "IncomeLossFromEquityMethodInvestments",
   // Leasing, Minderheiten, Finanzierung
   "OperatingLeaseLiability", "OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiabilityCurrent", "FinanceLeaseLiability",
+  "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent",
   "MinorityInterest", "ProceedsFromIssuanceOfLongTermDebt", "RepaymentsOfLongTermDebt", "ProceedsFromRepaymentsOfShortTermDebt",
   "ProceedsFromIssuanceOfDebt", "RepaymentsOfDebt", "ProceedsFromRepaymentsOfCommercialPaper",
   // Überleitung zum Wert je Stammaktie: langfristige Wertpapiere, Minderheiten, Vorzugsaktien, Pensionen,

@@ -106,6 +106,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -248,6 +250,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -285,12 +289,15 @@
   "betaReg": 1.0858981033310589,
   "r": 0.07688539552527585,
   "rT": 0.09040000000000001,
+  "implied": null,
   "impliedBound": "",
   "impliedStatus": null,
   "rStatus": null,
+  "impliedKind": null,
   "impliedR": null,
   "tvShare": 0.6586473241973089,
   "impliedWhat": null,
+  "impliedRef": null,
   "impliedDetail": null,
   "dist": null,
   "confScore": 0,
@@ -300,7 +307,7 @@
    "spread": null,
    "divergence": null,
    "debtBound": 446526000,
-   "debtPenalty": 0.40667864050677893,
+   "debtPenalty": 0.47771203146871466,
    "relGaps": [
     {
      "key": "pe",
@@ -321,7 +328,7 @@
      "why": "Finanzschulden nicht vollständig bekannt"
     }
    ],
-   "debtLock": false
+   "debtLock": true
   },
   "debt": null,
   "debtKnown": false,
@@ -329,7 +336,7 @@
   "debtLast": null,
   "debtPart": 268728000,
   "debtBound": 715254000,
-  "debtWhy": "fehlender Teil geschätzt $447 Mio., Wirkung 5,4 % des Eigenkapitalwerts, kein Gegenbeleg",
+  "debtWhy": "fehlender Teil geschätzt $447 Mio., Wirkung 6,1 % des Eigenkapitalwerts, kein Gegenbeleg",
   "debtNotes": [],
   "flGap": 0,
   "netDebt": null,
@@ -343,24 +350,24 @@
    "src": {
     "kind": "bound"
    },
-   "effect": 0.05377432550588723,
-   "flat": 0.05377432550588728,
+   "effect": 0.06052198921578289,
+   "flat": 0.060521989215782925,
    "basis": "dcf",
    "lowPlain": null,
    "low": null,
    "accept": false,
    "support": false,
    "reasons": [
-    "fehlender Teil geschätzt $447 Mio., Wirkung 5,4 % des Eigenkapitalwerts, kein Gegenbeleg"
+    "fehlender Teil geschätzt $447 Mio., Wirkung 6,1 % des Eigenkapitalwerts, kein Gegenbeleg"
    ]
   },
   "nka": {
    "known": false,
-   "share": 0.09320215529122022,
-   "accept": true,
-   "text": "Annahme: konstanter Schuldenstand (Nettokreditaufnahme = 0), kein vollständiger FCFE. Nettokreditaufnahme nicht vollständig gemeldet (zuletzt Teilangabe 0 für 2024); vollständige Rückzahlung der Obergrenze $715 Mio. entspräche 9,3 % des Eigenkapitalwerts"
+   "share": 0.10598816566436865,
+   "accept": false,
+   "text": "Annahme: konstanter Schuldenstand (Nettokreditaufnahme = 0), kein vollständiger FCFE. Nettokreditaufnahme nicht vollständig gemeldet (zuletzt Teilangabe 0 für 2024); vollständige Rückzahlung der Obergrenze $715 Mio. entspräche 10,6 % des Eigenkapitalwerts"
   },
-  "noValue": null,
+  "noValue": "Kein innerer Wert: Die Finanzschulden sind nicht vollständig bekannt, und der Cashflow nach Zinsen ist ohne belastbare Angaben zur Nettokreditaufnahme kein FCFE (Nettokreditaufnahme nicht vollständig gemeldet; mögliche Rückzahlung bis $715 Mio. (10,6 % des Eigenkapitalwerts)).",
   "lease": {
    "ol": {
     "val": 92300000,
@@ -387,7 +394,7 @@
   "bank": null,
   "reit": null,
   "methods": "",
-  "issues": 1,
+  "issues": 2,
   "interest": null,
   "interestStage": null,
   "interestText": "nicht gemeldet",
@@ -403,9 +410,16 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
-  "hypo": null,
+  "hypo": {
+   "low": null,
+   "mid": null,
+   "high": null,
+   "text": "Hypothetisches Szenario ohne die fehlenden Schulden, übrige Modellannahmen unverändert – keine Ober- oder Untergrenze"
+  },
   "relGaps": [
    {
     "key": "pe",
@@ -428,22 +442,8 @@
   ],
   "priceDate": "2026-12-04",
   "tM": 0.25,
-  "tvMargin": 0.4394991347907508,
-  "path": {
-   "kind": "margin",
-   "om0": 0.6634392952540208,
-   "omT": 0.5859988463876677,
-   "omMed5": 0.5085583975213147,
-   "tax0": 0.16874515959506556,
-   "taxT": 0.25,
-   "nm0": 0.5514871254947432,
-   "cfm0": 0.2517498798624181,
-   "rr0": 0.5435072402885718,
-   "rrT": 0.27654867256637167,
-   "nmT": 0.4394991347907508,
-   "jumpTV": -2.220446049250313e-16,
-   "lambda": 0.5
-  }
+  "tvMargin": null,
+  "path": null
  },
  {
   "t": "TDG",
@@ -569,6 +569,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -695,6 +697,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -832,12 +836,14 @@
   "sharesBasic": 264015000,
   "shareKind": "tsm (dei)",
   "shareClaim": 0,
-  "confParts": "Spannweite der Szenarien 0.16; Abweichung der Methoden 1; Finanzschulden teilweise geschätzt 0.38; Zinserträge evtl. doppelt gezählt 0.01; Vorsteuergewinn aus Prüfwert 0.25",
+  "confParts": "Spannweite der Szenarien 0.16; Abweichung der Methoden 1; Finanzschulden teilweise geschätzt 0.38; mögliche Zinserträge nicht gemeldet 0.01; Vorsteuergewinn aus Prüfwert 0.25",
   "valDate": "2026-10-31",
   "periods": {
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -948,6 +954,7 @@
     "end": "2026-09-30",
     "split": true,
     "partial": false,
+    "missing": null,
     "status": "ok"
    },
    "fl": {
@@ -984,6 +991,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -1092,6 +1101,7 @@
     "end": "2026-09-30",
     "split": true,
     "partial": false,
+    "missing": null,
     "status": "ok"
    },
    "fl": {
@@ -1128,6 +1138,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": {
@@ -1285,6 +1297,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -1429,6 +1443,8 @@
     "years": 11
    },
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -1549,6 +1565,8 @@
    ],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -1659,6 +1677,7 @@
     "end": "2026-09-30",
     "split": true,
     "partial": true,
+    "missing": "cur",
     "status": "ok"
    },
    "fl": {
@@ -1703,6 +1722,8 @@
    ],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -1839,7 +1860,7 @@
   "bank": null,
   "reit": null,
   "methods": "DCF (FCFF (vor Zinsen, nach SBC)): 104; Hist. KGV × EPS (TTM): 238; Hist. EV/EBIT × EBIT (TTM): 245; Hist. FCF-Rendite (nach SBC): 220",
-  "issues": 2,
+  "issues": 3,
   "interest": 3041632068.2479873,
   "interestStage": 3,
   "interestText": "geschätzt: zuletzt gemeldeter Zinssatz 3,4 % (Geschäftsjahr bis 30.09.2023) × Ø-Finanzschulden",
@@ -1855,6 +1876,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -1914,7 +1937,7 @@
    "note": null
   },
   "dist": 0.9147837421114522,
-  "confScore": 1.42,
+  "confScore": 1.17,
   "confInputs": {
    "width": 0.2569462119491829,
    "tvShare": 0.574584750815985,
@@ -1968,7 +1991,7 @@
   "bank": null,
   "reit": null,
   "methods": "DCF (normalisierter FCFF (vor Zinsen, nach SBC)): 85; Hist. KGV auf Ø-Gewinn × Ø-EPS (bis 10J): 114; Hist. EV/norm. EBIT × norm. EBIT (Median-Marge bis 10J): 125",
-  "issues": 2,
+  "issues": 4,
   "interest": 693000000,
   "interestStage": 2,
   "interestText": "gemeldet, TTM aus Jahres- und Quartals-/YTD-Werten (01.04.2025–31.03.2026)",
@@ -1978,12 +2001,14 @@
   "sharesBasic": 4144947162,
   "shareKind": "basicOnly (dei)",
   "shareClaim": 0,
-  "confParts": "Spannweite der Szenarien 0.14; Gewicht des Endwerts 0.09; Abweichung der Methoden 0.6; SEC-Daten veraltet 0.25; Aktienbasis (Verwässerung) 0.5",
+  "confParts": "Spannweite der Szenarien 0.14; Gewicht des Endwerts 0.09; Abweichung der Methoden 0.6; SEC-Daten veraltet 0.25; operatives Ergebnis hergeleitet 0.25; Aktienbasis (Verwässerung) 0.5",
   "valDate": "2026-03-31",
   "periods": {
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,
@@ -2094,6 +2119,7 @@
     "end": "2026-09-30",
     "split": true,
     "partial": false,
+    "missing": null,
     "status": "ok",
     "flRemoved": 2352000000
    },
@@ -2115,7 +2141,7 @@
   "bank": null,
   "reit": null,
   "methods": "DCF (FCFF (vor Zinsen, nach SBC)): 172; Hist. KGV × EPS (TTM): 325; Hist. EV/EBIT × EBIT (TTM): 331; Hist. FCF-Rendite (nach SBC): 321",
-  "issues": 2,
+  "issues": 3,
   "interest": 1627000000,
   "interestStage": 2,
   "interestText": "gemeldet, TTM aus Jahres- und Quartals-/YTD-Werten (01.10.2025–30.09.2026)",
@@ -2131,6 +2157,8 @@
    "fy": [],
    "bridge": null,
    "change": null,
+   "lock": null,
+   "ageMonths": null,
    "text": null
   },
   "hypo": null,

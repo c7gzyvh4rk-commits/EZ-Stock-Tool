@@ -12,7 +12,8 @@
 //   node tools/report.mjs --fixture O=tests/fixtures/O-ergaenzt.json -> andere Fixture-Datei für einen Ticker
 //   node tools/report.mjs --capital            -> zusätzlich Schuldenstatus, Leasing, Verschuldung für Beta und WACC-Gewicht (ab 2C)
 //   node tools/report.mjs --confidence         -> zusätzlich Konfidenzpunkte mit allen Abzügen und ihren Eingangsgrößen
-//   node tools/report.mjs --periods            -> zusätzlich Periodenbasis (TTM oder Geschäftsjahr) je Berechnung, Gewinnüberleitung (ab 2E)
+//   node tools/report.mjs --periods            -> zusätzlich Periodenbasis (TTM oder Geschäftsjahr) je Berechnung, Gewinnüberleitung, Veränderung seit
+//                                                 dem Geschäftsjahr (ab 2E)
 //   node tools/report.mjs --sector             -> zusätzlich Persistenzszenarien der Banken und Dividendenmodell der REITs (ab 2C)
 //
 // Spalte „eingepreist (10J)“: Umsatz-CAGR bei Wachstumsfirmen, Cashflow- bzw. Dividenden-CAGR bei den übrigen, ROE bei Banken.
@@ -92,7 +93,7 @@ for (const t of TICKERS) {
     shareClaim: r.shareBasis ? r.shareBasis.claim : 0, confParts: (r.confParts || []).map(([k, p]) => `${k} ${p}`).join("; "),
     // Bewertungsstichtag (TTM-Ende) und Kursdatum (Audit 2B, M8); ältere Stände ohne valDate: Datum aus TTM und Kurszeit
     valDate: a.valDate && a.valDate.fy ? `${a.valDate.date} (GJ)` : r.ttm.end,
-    periods: v.bases ? { fy: Object.entries(v.bases).filter(([, b]) => b.fy).map(([k, b]) => ({ calc: k, end: b.end, stale: b.stale })), bridge: r.ttm.niBridge || null, change: a.fyBasis ? a.fyBasis.change : null, text: a.fyBasis ? a.fyBasis.text : null } : null,
+    periods: v.bases ? { fy: Object.entries(v.bases).filter(([, b]) => b.fy).map(([k, b]) => ({ calc: k, end: b.end, stale: b.stale })), bridge: r.ttm.niBridge || null, change: a.fyBasis ? a.fyBasis.change : null, lock: a.fyBasis ? a.fyBasis.lock : null, ageMonths: a.fyBasis ? a.fyBasis.ageMonths : null, text: a.fyBasis ? a.fyBasis.text : null } : null,
     hypo: a.hypo || null, relGaps: v.relGaps || null, priceDate: a.valDate ? a.valDate.priceDate : (r.priceTime ? new Date(r.priceTime).toISOString().slice(0, 10) : null),
     tM: a.tM, tvMargin: a.tv ? a.tv.margin : NaN, path: a.path ? { kind: a.path.kind, om0: a.path.om0, omT: a.path.omT, omMed5: a.path.omMed5, tax0: a.path.tax0, taxT: a.path.taxT,
       nm0: a.path.nm0, cfm0: a.path.cfm0, rr0: a.path.rr0, rrT: a.path.rrT, nmT: a.path.nmT, jumpTV: a.path.jumpTV, lambda: a.path.lambda } : null,
@@ -152,7 +153,7 @@ if (args.includes("--confidence")) {
 if (args.includes("--periods")) {
   console.log("\n| Ticker | Berechnungen auf Geschäftsjahresbasis (Grund) | Gewinnüberleitung im TTM | fehlende Vergleichsmethoden |\n|---|---|---|---|");
   for (const x of rows) if (!x.error) { const p = x.periods; console.log(`| ${x.t} | ${!p ? "–" : p.fy.map((b) => `${b.calc} bis ${b.end} (${Engine.staleText(b.stale)})`).join("; ") || "keine"} | ${p && p.bridge ? `${p.bridge.tag} = ${num(p.bridge.val / 1e6, 1)} Mio. $` : "–"} | ${(x.relGaps || []).map((g) => `${g.name}: ${g.why}`).join("; ") || "keine"} |`); }
-  for (const x of rows) if (!x.error && x.periods && x.periods.text) console.log(`\n${x.t}: ${x.periods.text}`);
+  for (const x of rows) if (!x.error && x.periods && x.periods.text) console.log(`\n${x.t}: ${x.periods.text}${x.periods.lock ? " → kein Gesamturteil" : ""}`);
   for (const x of rows) if (!x.error && x.hypo) console.log(`\n${x.t}: ${x.hypo.text}: ${num(x.hypo.low)} / ${num(x.hypo.mid)} / ${num(x.hypo.high)}`);
 }
 if (args.includes("--sector")) for (const x of rows) if (!x.error) {

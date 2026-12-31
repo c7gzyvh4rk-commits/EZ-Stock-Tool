@@ -936,7 +936,12 @@ const Engine = (() => {
           // DebtCurrent ersetzt den fälligen Teil (Audit 2E, N1): kurz- und langfristige Seite mit ihrem jeweiligen Leasing-Umfang führen
           if (dc.val >= curV) comps = [{ side: "nc", fl: tot.fl }, { side: "cur", fl: dc.fl }];
         }
-        else if (dcOk) { missing = "st"; gapMax = dc.val; val = Math.max(val, dc.val); } // Überschneidung von DebtCurrent und fälligem Teil unbekannt
+        else if (dcOk) { // Überschneidung von DebtCurrent und fälligem Teil unbekannt
+          missing = "st"; gapMax = dc.val;
+          // Bestimmt DebtCurrent den Betrag, enthält er dessen kurzfristiges Finance Leasing: addiert wird nur noch der langfristige Teil
+          if (dc.val > val) comps = [{ side: "nc", fl: tot.fl }, { side: "cur", fl: dc.fl }];
+          val = Math.max(val, dc.val);
+        }
         else {
           const add = reclass ? 0 : stKnown;
           val += add; short = (reclass ? 0 : nz(curV)) + add;
@@ -976,17 +981,32 @@ const Engine = (() => {
     const flSplit = (d, fl, end) => {
       const inAny = d.comps.some((c) => c.fl);
       if (fl.status !== "ok" || !(fl.val > 0)) return { add: 0, incl: inAny, gap: 0 };
-      if (!inAny) return { add: fl.val, incl: false, gap: 0 };
       const has = (side) => { const c = d.comps.find((x) => x.side === side || x.side === "all"); return !!(c && c.fl); };
       const inC = has("cur"), inN = has("nc");
       if (inC && inN) return { add: 0, incl: true, gap: 0 };
+      // Nur ein Teil gemeldet: Er ist ein Mindestbetrag, der fehlende Teil wird beziffert, aber nicht addiert
+      const miss = fl.partial ? flMissing(d, fl.missing, end) : null;
+      const lack = () => ({ ...miss, why: `${fl.missing === "cur" ? "kurzfristiger" : "langfristiger"} Teil nicht gemeldet`, partial: true });
+      if (!inAny) return { add: fl.val, incl: false, gap: 0, ...(miss ? lack() : {}) };
       const { tot, nc, cur } = d.parts;
       if (tot && !tot.fl && nc && cur && nc.fl !== cur.fl && nearRel(tot.val, nc.val + cur.val, DEBT_GAP.tol))
         return { add: 0, incl: true, gap: fl.val, why: `${tot.tag} (laut Definition ohne Leasing) entspricht der Summe aus ${nc.tag} und ${cur.tag}` };
+      const need = inC ? "nc" : "cur"; // dieser Teil steckt noch nicht in den Schulden-Tags
+      if (miss) return fl.missing === need ? { add: 0, incl: true, ...lack() } : { add: fl.val, incl: true, gap: 0, side: need };
       const c0 = getNear(I.flCur.map, fl.end, 10), n0 = getNear(I.flNc.map, fl.end, 10);
-      const c = c0 ? c0.val : n0 ? fl.val - n0.val : NaN, n = n0 ? n0.val : c0 ? fl.val - c0.val : NaN;
-      const add = inC ? n : c;
-      return isNum(add) && add >= 0 && !(fl.split && fl.partial) ? { add, incl: true, gap: 0, side: inC ? "nc" : "cur" } : { add: 0, incl: true, gap: fl.val, why: "Aufteilung in kurz- und langfristigen Teil nicht gemeldet" };
+      const add = need === "nc" ? (n0 ? n0.val : c0 ? fl.val - c0.val : NaN) : c0 ? c0.val : n0 ? fl.val - n0.val : NaN;
+      return isNum(add) && add >= 0 ? { add, incl: true, gap: 0, side: need } : { add: 0, incl: true, gap: fl.val, why: "Aufteilung in kurz- und langfristigen Teil nicht gemeldet" };
+    };
+    // Fehlender Teil des Finance Leasings nach dem Muster der Schuldenlücke: P = höchste Angabe dieses Teils aus drei Jahren (Schätzgröße),
+    // B = Obergrenze aus den Verbindlichkeiten derselben Fristigkeit ohne schon erfasste Schulden. Ohne frühere Angabe zählt B.
+    const flMissing = (d, side, end) => {
+      const S = side === "cur" ? I.flCur : I.flNc, O = side === "cur" ? I.flNc : I.flCur;
+      const old = (e) => days(e, end) > 10 && days(e, end) <= DEBT_GAP.histDays;
+      const h = [...[...S.map].filter(([e]) => old(e)).map(([, x]) => x.val), ...[...I.flTotal.map].filter(([e]) => old(e)).map(([e, x]) => { const o = getNear(O.map, e, 10); return o ? x.val - o.val : NaN; })].filter((x) => x >= 0);
+      const long = isNum(d.liabAll) && isNum(d.liabCur) ? Math.max(0, d.liabAll - d.liabCur) : d.liabAll;
+      const B = side === "cur" ? (isNum(d.liabCur) ? Math.max(0, d.liabCur - d.short) : d.liabAll) : long;
+      const P = h.length ? Math.max(...h) : NaN;
+      return { gap: isNum(P) ? (isNum(B) ? Math.min(P, B) : P) : B, gapB: B, gapKind: isNum(P) ? "history" : "bound" };
     };
 
     // --- Leasing (M9). Gesamt-Tag vor der Summe aus kurz- und langfristigem Teil; Stichtag ±10 Tage zum Bilanzstichtag, sonst der
@@ -995,13 +1015,20 @@ const Engine = (() => {
       const t = getNear(I[p + "Total"].map, end, 10);
       if (t) return { val: t.val, tag: t.tag, end: t.end, split: false };
       const c = getNear(I[p + "Cur"].map, end, 10), n = getNear(I[p + "Nc"].map, end, 10);
-      return n ? { val: nz(c && c.val) + n.val, tag: (c ? c.tag + " + " : "") + n.tag, end: n.end, split: true, partial: !c } : null;
+      if (n) return { val: nz(c && c.val) + n.val, tag: (c ? c.tag + " + " : "") + n.tag, end: n.end, split: true, partial: !c, missing: c ? null : "cur" };
+      // nur der kurzfristige Teil: beim Finance Leasing Mindestbetrag (Audit 2E)
+      return c && p === "fl" ? { val: c.val, tag: c.tag, end: c.end, split: true, partial: true, missing: "nc" } : null;
     };
-    const leaseEnds = (p) => [...new Set(["Total", "Nc"].flatMap((s) => [...I[p + s].map.keys()]))].sort();
+    const leaseEnds = (p) => [...new Set((p === "fl" ? ["Total", "Nc", "Cur"] : ["Total", "Nc"]).flatMap((s) => [...I[p + s].map.keys()]))].sort();
     const leaseRaw = (p, end) => {
       const at = leasePoint(p, end);
+      const prior = leaseEnds(p).filter((e) => e < end);
+      if (at && at.missing === "nc") { // eine jüngere vollständige Angabe geht dem kurzfristigen Teil allein vor
+        const f = prior.filter((e) => days(e, end) <= LEASE_MAX_DAYS).map((e) => leasePoint(p, e)).filter((x) => x && !x.partial).pop();
+        if (f) return { ...f, status: "ok" };
+      }
       if (at) return { ...at, status: "ok" };
-      const prior = leaseEnds(p).filter((e) => e < end), last = prior[prior.length - 1];
+      const last = prior[prior.length - 1];
       if (!last) return { val: NaN, status: "none" };
       const x = leasePoint(p, last);
       return days(last, end) <= LEASE_MAX_DAYS ? { ...x, status: "ok" } : { val: NaN, status: "stale", lastVal: x.val, tag: x.tag, end: x.end };
@@ -1041,6 +1068,17 @@ const Engine = (() => {
       return null;
     };
     const CLAIM_KEYS = ["nci", "nciRedeemable", "nciTotal", "pref", "prefLiq", "pensionFunded", "pensionLiab"];
+    // Minderheiten (Audit 2E): Fehlt der Tag, folgen sie aus der Definition der beiden Eigenkapital-Tags zum selben Stichtag: Eigenkapital
+    // inkl. Minderheiten − Eigenkapital der Aktionäre. Kündbare Anteile stehen außerhalb des Eigenkapitals und bleiben getrennt. Geht die
+    // Gleichung an einem Stichtag nicht auf, an dem alle drei Größen gemeldet sind, wird nichts hergeleitet.
+    const EQ_PARENT = "StockholdersEquity", EQ_ALL = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+    const eqMap = (tag) => { for (const k of ["equity", "equityTotal"]) { const p = I[k].per.find((x) => x.tag === tag); if (p) return p.map; } return new Map(); };
+    const eqP = eqMap(EQ_PARENT), eqA = eqMap(EQ_ALL);
+    const nciHolds = [...eqA].every(([e, a]) => { const b = eqP.get(e), n = I.nci.map.get(e); return !b || !n || Math.abs(a.val - b.val - n.val) <= Math.max(1e6, DEBT_GAP.tol * Math.abs(n.val)); });
+    const nciFromEquity = (end) => {
+      const a = getNear(eqA, end, 10), b = a && eqP.get(a.end);
+      return a && b && nciHolds ? { val: a.val - b.val, end: a.end, status: "ok", derived: true, tag: `${EQ_ALL} − ${EQ_PARENT}` } : null;
+    };
     const rec = (end, flow, instEnd) => {
       const r = { end };
       for (const k of Object.keys(FLOW)) r[k] = flow(k);
@@ -1052,6 +1090,8 @@ const Engine = (() => {
         r[k] = b && b.status === "ok" ? b.val : NaN;
         if (b) r.src[k] = b;
       }
+      const nciD = !isNum(r.nci) && !isNum(r.nciTotal) ? nciFromEquity(instEnd) : null;
+      if (nciD) { r.nci = nciD.val; r.src.nci = nciD; }
       for (const k of ["cash", "stInv", "ltSec", "equity", "eqMethod"]) { const v = getNear(I[k].map, instEnd, 10); if (v) r.src[k] = { tag: v.tag, end: v.end, status: "ok" }; }
       r.stInvTag = r.src.stInv ? r.src.stInv.tag : null;
       r.equityTag = r.src.equity ? r.src.equity.tag : null;
@@ -1064,7 +1104,7 @@ const Engine = (() => {
       r.lease = leaseAt(instEnd);
       const f = flSplit(d, r.lease.fl, instEnd);
       r.debtKnown = d.known; r.debtStatus = d.status; r.debtNotes = d.notes; r.debtConflict = d.conflict;
-      r.debtInclFl = f.incl; r.flAdded = d.known ? f.add : 0; r.flGap = f.gap; r.flGapWhy = f.why || "";
+      r.debtInclFl = f.incl; r.flAdded = d.known ? f.add : 0; r.flGap = f.gap; r.flGapB = isNum(f.gapB) ? f.gapB : f.gap; r.flGapKind = f.gapKind || null; r.flPartial = !!f.partial; r.flGapWhy = f.why || "";
       r.debt = d.known ? d.val + r.flAdded : NaN;
       r.debtGap = d.gap || null; r.debtShort = d.short;
       const ol = r.lease.ol.status === "ok" ? r.lease.ol.val : 0;
@@ -1096,10 +1136,14 @@ const Engine = (() => {
     }
     const ttmEnd = ["revenue", "netIncome", "ocf"].reduce((m, k) => (tt[k].end && tt[k].end > m ? tt[k].end : m), lastFy);
     for (const k of Object.keys(tt)) if (isNum(tt[k].val) && tt[k].end && Math.abs(days(tt[k].end, ttmEnd)) > 10) stale[k] = { val: tt[k].val, end: tt[k].end };
+    // Vergleich TTM gegen Geschäftsjahr aus demselben Tag (Audit 2E, Geschäftsjahresrückfall): nur, wenn neuere Teilperioden vorliegen
+    const flowCmp = {};
+    for (const k of Object.keys(tt)) if (tt[k].parts) flowCmp[k] = { a: tt[k].parts.fy.val, b: tt[k].val, end: tt[k].end, tag: tt[k].tag };
     let niBridge = null;
     const niFy = getNear(F.netIncome.map, lastFy, 10);
     if (stale.netIncome && niFy && niFy.tag === "NetIncomeLoss") {
       niBridge = netIncomeBridge(F, tt, ttmEnd, fyEnds);
+      if (niBridge) flowCmp.netIncome = { a: niFy.val, b: niBridge.val, end: niBridge.end, tag: niBridge.tag };
       if (niBridge) for (const k of ["netIncome", "niParent"]) { ttmFlows[k] = niBridge.val; ttmFlowEnds[k] = niBridge.end; delete stale[k]; }
     }
     let balEnd = maxEnd(I.assets.map) || maxEnd(I.equity.map) || lastFy;
@@ -1113,6 +1157,8 @@ const Engine = (() => {
     ttm.isTTM = true;
     ttm.balanceDate = balEnd;
     ttm.flowEnd = ttmFlowEnds;
+    ttm.flowCmp = flowCmp;
+    ttm.sharesDilNew = !!(q && q.end > lastFy) && q.end; // Quartalswert statt Rückfall auf das Geschäftsjahr
     if (niBridge) { ttm.niBridge = niBridge; ttm.src.netIncome = { tag: niBridge.tag, end: niBridge.end, status: "ok", how: niBridge.how }; }
     // Vorsteuergewinn prüfen (F2/T2), danach Zinsaufwand nach fester Quellenreihenfolge (F1); beides vor derive()
     for (const y of years) checkPretax(y, null);
@@ -1925,8 +1971,12 @@ const Engine = (() => {
   // Periodenbasis je Berechnung (Audit 2E, N2): Alle Größen einer Berechnung stammen aus demselben Zeitraum. Reicht eine davon nicht bis
   // zum TTM-Ende (ttm.stale), rechnet nur diese Berechnung vollständig mit dem letzten Geschäftsjahr; die übrigen bleiben beim TTM.
   // r = Datensatz, fy = Geschäftsjahresbasis, stale = auslösende Größen.
-  function basesOf({ years, ttm, cls }) {
+  // newerReport: Stichtag einer jüngeren Einreichung, deren Zahlen fehlen. Fallen TTM und Geschäftsjahr zusammen, obwohl es sie gibt,
+  // ist auch das ein Rückfall auf das Geschäftsjahr („report“).
+  function basesOf({ years, ttm, cls, newerReport }) {
     const last = years[years.length - 1], st = ttm.stale || {}, type = cls.type;
+    const late = (d) => !!d && Math.abs(days(ttm.end, last.end)) <= 10 && days(ttm.end, d) > 10;
+    const old = late(ttm.balanceDate) ? ["balance"] : late(newerReport) ? ["report"] : [];
     const on = (keys, more = []) => { const k = [...keys.filter((x) => st[x]), ...more]; return k.length ? { r: last, fy: true, end: last.end, stale: k } : { r: ttm, fy: false, end: ttm.end, stale: [] }; };
     const ebitK = isNum(last.opIncome) ? ["opIncome"] : ["pretax", "interest"], fcfK = ["ocf", "capex", "sbc"];
     const B = { sales: on(["revenue"]), ebit: on(ebitK), margin: on([...ebitK, "revenue"]), fcf: on(fcfK), fcfMargin: on([...fcfK, "revenue"]), ebitda: on([...ebitK, "da"]), cover: on([...ebitK, "interest"]),
@@ -1937,7 +1987,9 @@ const Engine = (() => {
     B.ffo = on([], !isNum(ttm.ffo) && isNum(last.ffo) ? ["ffo"] : []);
     B.pay = on([], [...B.div.stale, ...B.ffo.stale]);
     // DCF: alle Größen, die in Start-Cashflow, Marge, Steuersatz, Fremdkapitalzins und Überleitung eingehen, plus der Bilanzstichtag
-    if (["financial", "reit"].includes(type)) B.dcf = on([]);
+    if (type === "reit") B.dcf = on([], [...B.div.stale, ...old]); // Dividendenmodell
+    // Residualgewinnmodell: Buchwert zum Bilanzstichtag, ROE aus Geschäftsjahren. Rückfall nur, wenn keine neuere Bilanz vorliegt
+    else if (type === "financial") B.dcf = on([], !ttm.balanceDate || Math.abs(days(ttm.balanceDate, last.end)) > 10 ? [] : days(last.end, ttm.end) > 10 ? ["oldBalance"] : old);
     else {
       const useFcff = ttm.debtKnown && !cls.captiveFinance;
       const need = ["revenue", "tax", "pretax", ...(useFcff ? ["interest"] : [])];
@@ -1946,7 +1998,7 @@ const Engine = (() => {
         if (ttm.eqMethod > 0) need.push("eqDist", ...(useFcff ? [] : ["eqMethodInc"]));
         if (type === "unprofitable" && !isNum(ttm.grossMargin)) need.push("grossProfit", "cogs");
       }
-      B.dcf = on([...new Set(need)], ttm.end && ttm.balanceDate && Math.abs(days(ttm.end, ttm.balanceDate)) > 10 ? ["balance"] : []);
+      B.dcf = on([...new Set(need)], ttm.end && ttm.balanceDate && Math.abs(days(ttm.end, ttm.balanceDate)) > 10 ? ["balance"] : old);
     }
     return B;
   }
@@ -1969,22 +2021,76 @@ const Engine = (() => {
   const mcapOn = (b, price, shares, mcap) => (b.fy && b.r.sharesDil > 0 ? price * b.r.sharesDil : mcap);
   const FLOW_TEXT = { revenue: "Umsatz", netIncome: "Nettogewinn", ocf: "operativer Cashflow", capex: "Capex", sbc: "aktienbasierte Vergütung", opIncome: "operatives Ergebnis", pretax: "Vorsteuergewinn", tax: "Steuern",
     interest: "Zinsaufwand", intInc: "Zinserträge", eqDist: "Ausschüttungen von Beteiligungen", eqMethodInc: "at-equity-Ergebnis", dividends: "Dividenden", buybacks: "Aktienrückkäufe", issuance: "Aktienausgaben", da: "Abschreibungen",
-    prefDiv: "Vorzugsdividenden", eqGain: "Beteiligungsgewinne", grossProfit: "Bruttogewinn", cogs: "Umsatzkosten", ffo: "FFO", balance: "Stromgrößen zum neuesten Bilanzstichtag" };
+    prefDiv: "Vorzugsdividenden", eqGain: "Beteiligungsgewinne", grossProfit: "Bruttogewinn", cogs: "Umsatzkosten", ffo: "FFO", balance: "Stromgrößen zum neuesten Bilanzstichtag", report: "alle Größen der neuesten Einreichung", oldBalance: "Bilanz zum Ende des TTM" };
   const staleText = (ks) => ks.map((k) => FLOW_TEXT[k] || k).join(", ");
-  // Seit dem Geschäftsjahresende bekannte Veränderungen der Finanzlage (nur bei Geschäftsjahresbasis): Sie stecken nicht im Wert, weil die
-  // Cashflows der Zwischenzeit sonst doppelt zählten, werden aber beziffert. Wesentlich ab DEBT_GAP.max des Eigenkapitalwerts bzw. der
-  // Aktienzahl oder wenn sie nicht bezifferbar sind.
-  function interimChange(rec, R, tM, equity) {
-    const c0 = claimsOf(rec, tM, true).total, c1 = claimsOf(R, tM, true).total;
-    const sh = isNum(rec.sharesOut) && isNum(R.sharesOut) ? [rec.sharesOut, R.sharesOut] : [rec.sharesDil, R.sharesDil];
-    const o = { from: rec.end, to: R.balanceDate, netDebt0: rec.netDebt, netDebt1: R.netDebt, claims0: c0, claims1: c1, cash0: rec.cashAll, cash1: R.cashAll, dShares: div(sh[1], sh[0]) - 1 };
-    o.amount = R.netDebt - rec.netDebt + c1 - c0;
-    o.effect = equity > 0 ? o.amount / equity : NaN;
-    o.material = !isNum(o.effect) || Math.abs(o.effect) > DEBT_GAP.max || Math.abs(nz(o.dShares)) > DEBT_GAP.max;
-    o.text = `Seit dem ${fmtD(o.from)} bis zur Bilanz vom ${fmtD(o.to)}: ` + (isNum(o.amount)
-      ? `Nettoverschuldung ${fmtM(o.netDebt0)} → ${fmtM(o.netDebt1)}, weitere Ansprüche ${fmtM(c0)} → ${fmtM(c1)}${isNum(o.effect) ? ` (zusammen ${fmtP(Math.abs(o.effect))} des Eigenkapitalwerts ${o.amount > 0 ? "mehr" : "weniger"} Verpflichtungen)` : ""}`
-      : `Nettoverschuldung nicht vergleichbar (Finanzschulden nicht vollständig bekannt), Cash ${fmtM(o.cash0)} → ${fmtM(o.cash1)}`)
-      + (isNum(o.dShares) ? `, Aktienzahl ${o.dShares >= 0 ? "+" : "−"}${fmtP(Math.abs(o.dShares))}` : "") + ". Nicht im Wert enthalten.";
+  // Entwicklung seit dem Geschäftsjahresende (nur bei Geschäftsjahresbasis, Audit 2E): Sie steckt nicht im Wert, weil die Cashflows der
+  // Zwischenzeit sonst doppelt zählten, wird aber je Kerngröße beziffert. Ergebnis je Größe: wesentlich verändert, unwesentlich verändert oder
+  // nicht beurteilbar. Fehlende Vergleichbarkeit ist kein Nachweis von Stabilität: Nur wenn alle Kerngrößen vergleichbar und unwesentlich
+  // verändert sind, trägt der Geschäftsjahreswert noch ein Urteil (lock = false). Verbesserungen und Verschlechterungen zählen gleich.
+  // Maßstab: DEBT_GAP.max (10 %) des Geschäftsjahreswerts. Ist dieser oder der neue Wert nicht positiv oder nahe null (unter der Hälfte der
+  // üblichen Größenordnung), gibt es keinen Prozentsatz; dann zählt die absolute Änderung gegen 10 % der üblichen Größenordnung (Median der
+  // Beträge aus bis zu 5 Geschäftsjahren). Beide Marken sind dokumentierte, empirisch nicht validierte Heuristiken.
+  const FY_CHANGE = { max: DEBT_GAP.max, nearZero: 0.5, minYears: 3, years: 5 };
+  function changeOf(a, b, usual, alwaysPositive = false) {
+    if (!isNum(a) || !isNum(b)) return { known: false };
+    const o = { known: true, a, b, delta: b - a, usual, flip: a * b < 0 };
+    o.pct = alwaysPositive ? a > 0 && b > 0 : a > 0 && b > 0 && usual > 0 && a >= FY_CHANGE.nearZero * usual && b >= FY_CHANGE.nearZero * usual;
+    o.rel = o.pct ? Math.abs(o.delta) / a : usual > 0 ? Math.abs(o.delta) / usual : NaN;
+    if (!isNum(o.rel)) return { ...o, known: false };
+    o.material = o.rel > FY_CHANGE.max;
+    return o;
+  }
+  const CORE_FLOWS = { reit: ["revenue", "op", "netIncome", "ocf", "ffo", "dividends"], financial: ["netIncome"] };
+  function interimChange(ctx, rec, tM, equity, hasValue) {
+    const { years, ttm: R, cls, newerReport } = ctx, last = years[years.length - 1];
+    // jüngster Stichtag, für den es Angaben gibt oder geben müsste: Ältere Zwischenstände belegen die Entwicklung bis dorthin nicht
+    const ref = [R.end, R.balanceDate, newerReport].filter(Boolean).sort().pop();
+    const at = (d) => !!d && Math.abs(days(d, ref)) <= 10, newer = (d) => !!d && days(last.end, d) > 10;
+    // Angabe bis zu einem früheren Zwischenstand: Eine wesentliche Veränderung ist damit belegt, eine unwesentliche sagt über die Zeit danach nichts
+    const upTo = (c, d) => (at(d) ? c : newer(d) && c.known && c.material ? { ...c, asOf: d } : { known: false });
+    const l5 = years.slice(-FY_CHANGE.years), usual = (f) => { const v = l5.map(f).filter(isNum).map(Math.abs); return v.length >= FY_CHANGE.minYears ? median(v) : NaN; };
+    const items = [], add = (key, label, c, fmt = fmtM) => items.push({ key, label, fmt, ...c });
+    const opK = isNum(last.opIncome) ? "opIncome" : "pretax";
+    for (const c of CORE_FLOWS[cls.type] || ["revenue", "op", "netIncome", "ocf"]) {
+      const k = c === "op" ? opK : c, fy = k === "netIncome" && isNum(last._niReported) ? last._niReported : last[k];
+      if (!isNum(fy) && !l5.slice(-3).some((y) => isNum(y[k]))) continue; // gibt es bei diesem Unternehmen auch in den Geschäftsjahren nicht
+      const f = R.flowCmp && R.flowCmp[k];
+      let x = f && newer(f.end) ? { a: f.a, b: f.b, end: f.end } : null;
+      // Vorsteuergewinn aus dem Prüfwert und FFO: periodengleich hergeleitete Größen
+      if (k === "pretax" && isNum(R.pretax) && newer(R.end) && [R, last].some((y) => y.pretaxSrc && ["check", "derived"].includes(y.pretaxSrc.status))) x = { a: last.pretax, b: R.pretax, end: R.end };
+      if (k === "ffo") x = isNum(R.ffo) && newer(R.end) && R.ffoComp === last.ffoComp ? { a: last.ffo, b: R.ffo, end: R.end } : null;
+      const u = usual((y) => (k === "netIncome" && isNum(y._niReported) ? y._niReported : y[k]));
+      add(k, FLOW_TEXT[k], x ? upTo(changeOf(x.a, x.b, u, k === "revenue"), x.end) : { known: false });
+    }
+    const balOk = at(R.balanceDate);
+    if (cls.type === "financial") add("equity", "Eigenkapital der Stammaktionäre", upTo(changeOf(last.equityCommon, R.equityCommon, usual((y) => y.equityCommon)), R.balanceDate));
+    else {
+      // Nettoverschuldung und weitere Ansprüche, gemessen am Eigenkapitalwert. Sind die Schulden nicht vollständig bekannt, entscheidet über
+      // ihre Wesentlichkeit die eigene Prüfung (assessDebtGap, assessNka); hier zählt dann der belegte Teil (Cash und Ansprüche).
+      const c0 = claimsOf(rec, tM, true).total, c1 = claimsOf(R, tM, true).total, full = isNum(R.netDebt) && isNum(rec.netDebt);
+      const amount = full ? R.netDebt - rec.netDebt + c1 - c0 : rec.cashAll - R.cashAll + c1 - c0, eff = equity > 0 ? Math.abs(amount) / equity : NaN;
+      const c = upTo({ known: isNum(eff) && (full || hasValue || cls.type === "reit"), material: eff > FY_CHANGE.max }, R.balanceDate);
+      items.push({ key: "netDebt", label: "Nettoverschuldung", ...c, rel: eff, amount, full,
+        nd: [rec.netDebt, R.netDebt], claims: [c0, c1], cash: [rec.cashAll, R.cashAll] });
+    }
+    // Aktienzahl: Reihen mit einem neueren Wert derselben Definition; eine genügt
+    const sh = [balOk && [last.sharesOut, R.sharesOut], R.sharesDilNew && at(R.sharesDilNew) && [last.sharesDil, R.sharesDil]].filter((x) => x && x.every((v) => v > 0)).map(([a, b]) => changeOf(a, b, NaN, true));
+    add("shares", "Aktienzahl", sh.length ? sh.reduce((m, x) => (x.rel > m.rel ? x : m)) : { known: false });
+    const o = { from: last.end, to: ref, items, unknown: items.filter((x) => !x.known), changed: items.filter((x) => x.known && x.material) };
+    o.material = o.changed.length > 0; o.lock = o.material || o.unknown.length > 0;
+    const sg = (x) => `${x >= 0 ? "+" : "−"}${fmtP(Math.abs(x), 0)}`;
+    const txt = (x) => itemText(x) + (x.asOf ? ` (nur bis ${fmtD(x.asOf)} gemeldet)` : "");
+    const itemText = (x) => {
+      if (x.key === "netDebt") return (x.full ? `Nettoverschuldung ${fmtM(x.nd[0])} → ${fmtM(x.nd[1])}` : `Cash ${fmtM(x.cash[0])} → ${fmtM(x.cash[1])} (Schulden nicht vollständig bekannt)`)
+        + `, weitere Ansprüche ${fmtM(x.claims[0])} → ${fmtM(x.claims[1])} (zusammen ${fmtP(x.rel)} des Eigenkapitalwerts ${x.amount > 0 ? "mehr" : "weniger"} Verpflichtungen)`;
+      if (x.key === "shares") return `Aktienzahl ${x.delta >= 0 ? "+" : "−"}${fmtP(Math.abs(x.rel))}`;
+      return `${x.label} ${x.fmt(x.a)} → ${x.fmt(x.b)} (${x.pct ? sg(x.delta / x.a) : `${x.flip ? "Vorzeichenwechsel, " : ""}Änderung ${x.fmt(Math.abs(x.delta))} bei üblicher Größenordnung ${x.fmt(x.usual)}`})`;
+    };
+    o.changedText = o.changed.map(txt).join(", ");
+    o.unknownText = o.unknown.map((x) => x.label).join(", ");
+    const known = items.filter((x) => x.known);
+    o.text = `Seit dem ${fmtD(o.from)} bis zum ${fmtD(o.to)}: ` + [known.map(txt).join("; "), o.unknown.length ? `nicht beurteilbar (keine vergleichbaren Angaben bis dahin): ${o.unknownText}` : ""].filter(Boolean).join("; ") + ". Nicht im Wert enthalten.";
+    o.reason = [o.material ? `Seither hat sich die Lage wesentlich verändert: ${o.changedText}` : "", o.unknown.length ? `Die Entwicklung seither ist nicht belastbar beurteilbar, weil vergleichbare Angaben fehlen: ${o.unknownText}` : ""].filter(Boolean).join(". ");
     return o;
   }
 
@@ -2134,7 +2240,7 @@ const Engine = (() => {
     const priceDate = ctx.priceDate || null;
     // Geschäftsjahresbasis (Audit 2E): dieselbe Konvention mit dem Geschäftsjahresende als Stichtag – Jahr 1, Abzinsung und Überleitung
     // beginnen dort. Der längere Abstand zum Kursdatum und die bekannten Veränderungen seither werden ausgewiesen.
-    const bI = reit ? B.div : B.dcf, vEnd = bI.fy ? bI.end : ttm.end;
+    const bI = B.dcf, vEnd = bI.fy ? bI.end : ttm.end;
     assumptions.valDate = { date: vEnd || null, balanceDate: (bI.fy ? bI.end : ttm.balanceDate) || null, priceDate, fy: bI.fy,
       stubYears: priceDate && vEnd ? days(vEnd, priceDate) / 365.25 : NaN, convention: "endOfYear" };
     const discTxt = isNum(disc) ? `Diskontsatz ${fmtP(r)}${useFcff ? " (WACC)" : " (EK-Kosten)"}` : `Diskontsatz ${fmtP(r)} → ${fmtP(rT)} (Jahre 6–10, Reifephase)`;
@@ -2612,11 +2718,11 @@ const Engine = (() => {
 
     // --- Geschäftsjahresbasis des inneren Werts: auslösende Größen und bekannte Veränderungen seit dem Stichtag
     if (bI.fy) {
-      const change = interimChange(ttm.fyBasis ? ttm : bI.r, R, cc.tM, assumptions.dcfEquity > 0 ? assumptions.dcfEquity : mcap);
-      const onlyBal = bI.stale.length === 1 && bI.stale[0] === "balance";
-      assumptions.fyBasis = { end: bI.end, ttmEnd: R.end, stale: bI.stale, change,
-        text: `${intrinsic ? "Innerer Wert" : "DCF (ohne Ergebnis, kein innerer Wert)"} nur auf Basis des Geschäftsjahres bis ${fmtD(bI.end)}, weil neuere Quartale fehlen: ${staleText(bI.stale)}`
-          + `${onlyBal ? ` (${fmtD(R.balanceDate)})` : ` (TTM der übrigen Größen bis ${fmtD(R.end)})`}. ${change.text}` };
+      const change = interimChange(ctx, ttm.fyBasis ? ttm : bI.r, cc.tM, assumptions.dcfEquity > 0 ? assumptions.dcfEquity : mcap, !!intrinsic);
+      const age = priceDate ? days(bI.end, priceDate) / 365.25 * 12 : NaN, only = bI.stale.length === 1 && ["balance", "report", "oldBalance"].includes(bI.stale[0]);
+      assumptions.fyBasis = { end: bI.end, ttmEnd: R.end, stale: bI.stale, change, lock: change.lock, ageMonths: age,
+        text: `${intrinsic ? `Historischer ${fin ? "Modellwert" : reit ? "Wert des Dividendenmodells" : "DCF-Wert"} zum ${fmtD(bI.end)}` : `DCF zum ${fmtD(bI.end)} ohne Ergebnis, kein innerer Wert`}${isNum(age) ? ` (${nf(0).format(age)} Monate vor dem Kurs)` : ""}, weil neuere Quartale fehlen: ${staleText(bI.stale)}`
+          + `${only ? ` (${fmtD(change.to)})` : ` (TTM der übrigen Größen bis ${fmtD(R.end)})`}. ${change.text}` };
     }
 
     // --- Urteil: primär nach innerem Wert; widersprechen sich innerer Wert und Multiples, wird das ausgewiesen
@@ -2642,6 +2748,11 @@ const Engine = (() => {
       // Wesentliche Schuldenlücke (Audit 2E, N3): kein innerer Wert. Die Multiples sind dann kein Ersatz – sie erben dieselbe Lücke (EV)
       // oder blenden sie aus (KGV, FCF-Rendite) – und bleiben nur als Kontext sichtbar.
       verdict = { code: 0, label: "Nicht belastbar bewertbar", unreliable: true, basis: "none", sub: ctx.nkaInvalid, intrinsic: null, relative: vR };
+    } else if (assumptions.fyBasis && assumptions.fyBasis.lock) {
+      // Rückfall auf das Geschäftsjahr (Audit 2E): Seither nachweislich wesentlich verändert oder nicht beurteilbar -> kein Gesamturteil, auch nicht
+      // ersatzweise aus den Multiples. Der historische Wert bleibt mit Stichtag, Alter und bekannten Veränderungen sichtbar.
+      const F = assumptions.fyBasis;
+      verdict = { code: 0, label: "Nicht belastbar bewertbar", unreliable: true, basis: "none", fyLock: true, sub: `${intrinsic ? "Innerer Wert" : "DCF"} nur zum ${fmtD(F.end)} berechenbar. ${F.change.reason}.`, intrinsic: vI, relative: vR };
     } else {
       const prim = vI || vR;
       if (prim) {
@@ -2655,7 +2766,7 @@ const Engine = (() => {
           if (vI && vR) sub += (sub ? "; " : "") + "hist. Multiples: " + vR.label.toLowerCase() + (relLimit ? " (eingeschränkt vergleichbar)" : "");
           else if (!vI) sub += (sub ? "; " : "") + "nur relative Bewertung verfügbar";
         }
-        if (vI && assumptions.fyBasis) sub += (sub ? "; " : "") + `innerer Wert nur auf Basis ${fyLabel(assumptions.fyBasis.end)}${assumptions.fyBasis.change.material ? ", die Finanzlage hat sich seither wesentlich verändert oder ist nicht vergleichbar" : ""}`;
+        if (vI && assumptions.fyBasis) sub = (sub ? sub.replace(/\.$/, "") + "; " : "") + `innerer Wert nur auf Basis ${fyLabel(assumptions.fyBasis.end)}`;
         // Abstand zum Basiswert und Spanne: "Fair" heißt nur "innerhalb pessimistisch–optimistisch", nicht "am Basiswert"
         const rel = price / rg.mid - 1, dg = rg.high >= 100 ? 0 : 2, usd = (x) => "$" + nf(dg).format(x);
         const baseLbl = vI ? "Basiswert" : "Basiswert der hist. Multiples";
@@ -2884,7 +2995,8 @@ const Engine = (() => {
 
     // Bewertung / Erwartungen
     // Reverse-DCF: verglichen mit der Annahme des eigenen Modells (gleicher Horizont), nicht mit Vergangenheitswachstum
-    const im = val.implied;
+    // Ein überholter Geschäftsjahreswert trägt keine Aussage zu Erwartungen, Risiken oder Chancen
+    const fyLock = !!(val.verdict && val.verdict.fyLock), im = fyLock ? null : val.implied, ownValue = val.intrinsic && !fyLock;
     let impDir = 0;
     if (im && isNum(im.cagr) && isNum(im.ref)) {
       const gap = im.cagr - im.ref;
@@ -2989,10 +3101,10 @@ const Engine = (() => {
     if ((ctx.blockers || []).length) r(4, "Keine belastbare Standardbewertung", ctx.blockers.join(" "));
     const A = val.assumptions;
     if (A.warn.some((w) => w.code === "tight")) r(2, "Endwert extrem zinsempfindlich", A.warn.find((w) => w.code === "tight").text);
-    if (isNum(A.tvShare) && A.tvShare > 0.8 && val.intrinsic) r(1, "Wert hängt am Endwert", `${fmtP(A.tvShare, 0)} des operativen Werts stammen aus dem Endwert nach Jahr 10.`);
+    if (isNum(A.tvShare) && A.tvShare > 0.8 && ownValue) r(1, "Wert hängt am Endwert", `${fmtP(A.tvShare, 0)} des operativen Werts stammen aus dem Endwert nach Jahr 10.`);
     // nur relevant, wenn der Endwert mangels Marge nach der bisherigen Formel (Cashflow × (1 + g)/(r − g)) berechnet wird;
     // die Werttreiber-Formel setzt die Reinvestition g/RONIC selbst an
-    if (A.ronic && A.ronic.reinv <= 0 && val.intrinsic && !(A.tv && A.tv.mode === "valueDriver")) r(1, "Endwert ohne Reinvestition", "Im Endwert ist der freie Cashflow mindestens so hoch wie der operative Gewinn nach Steuern: Ewiges Wachstum ohne Nettoinvestitionen wäre nur bei unbegrenzt hoher Rendite auf neues Kapital konsistent. Ursache können hohe Abschreibungen auf übernommene immaterielle Werte oder Working-Capital-Effekte sein; dauerhaft ist der Endwert so eher zu hoch angesetzt.");
+    if (A.ronic && A.ronic.reinv <= 0 && ownValue && !(A.tv && A.tv.mode === "valueDriver")) r(1, "Endwert ohne Reinvestition", "Im Endwert ist der freie Cashflow mindestens so hoch wie der operative Gewinn nach Steuern: Ewiges Wachstum ohne Nettoinvestitionen wäre nur bei unbegrenzt hoher Rendite auf neues Kapital konsistent. Ursache können hohe Abschreibungen auf übernommene immaterielle Werte oder Working-Capital-Effekte sein; dauerhaft ist der Endwert so eher zu hoch angesetzt.");
     if (val.relLimit && val.relative) r(1, "Hist. Multiples eingeschränkt vergleichbar", `${val.relLimit.reasons.join("; ")}. Frühere Bewertungen spiegeln ein anderes Unternehmen wider.`);
     if (cls.negEquity) r(1, "Negatives Eigenkapital", "Buchwertbasierte Kennzahlen sind nicht aussagekräftig; die Verschuldung ist am Cashflow zu messen (Nettoverschuldung/EBITDA, Zinsdeckung).");
     if (!ttm.debtKnown && !fin) r(1, ttm.debtStatus === "partial" ? "Finanzschulden unvollständig" : "Finanzschulden unbekannt", debtGapText(ttm) + ".");
@@ -3035,6 +3147,18 @@ const Engine = (() => {
     if (periodic && periodic.reportDate && days(dataEnd, periodic.reportDate) > 20) out.staleCache = true;
     if (earnings && (!periodic || earnings.filingDate > periodic.filingDate) && days(dataEnd, earnings.filingDate) > 20) out.pendingEarnings = true;
     return out;
+  }
+  // Jüngere Einreichung, erkennbar an den Finanzdaten selbst (Audit 2E): Auch wenn die ausgewerteten Größen fehlen, belegt irgendeine andere
+  // Stromgröße eines 10-Q/10-K (mindestens ein Quartal lang, vor der Einreichung beendet) neuere Zahlen. Bleibt nur das Deckblatt eines 10-Q mit
+  // Stand nach dem Geschäftsjahresende, zählt dieses – aber nur, wenn das TTM noch mit dem Geschäftsjahr zusammenfällt.
+  function newerInFacts(facts, dataEnd, lastFy) {
+    const ns = (facts && facts.facts) || {}, late = (d) => days(dataEnd, d) > 20;
+    let flow = "", cover = "";
+    const each = (g, f) => { for (const k of Object.keys(g || {})) for (const u of Object.values(g[k].units || {})) for (const e of u) f(e); };
+    each(ns["us-gaap"], (e) => { if (e.start && e.end > flow && /^10-[QK]/.test(e.form || "") && e.end < (e.filed || "") && days(e.start, e.end) >= 80 && late(e.end)) flow = e.end; });
+    if (flow) return flow;
+    if (Math.abs(days(dataEnd, lastFy)) <= 10) each(ns.dei, (e) => { if (/^10-Q/.test(e.form || "") && e.end > cover && late(e.end)) cover = e.end; });
+    return cover || null;
   }
   const yearSpan = (list) => {
     const ys = list.filter((x) => /^\d{4}$/.test(x)).map(Number).sort((a, b) => a - b);
@@ -3313,7 +3437,9 @@ const Engine = (() => {
       blockers.push(`Die Aktienanzahl (${nf(0).format(shares)}) ist unplausibel: Kurs × Aktien ergibt ${fmtM(price * shares)} Marktkapitalisierung bei ${fmtM(scaleBase)} ${nz(ttm.revenue) >= nz(ttm.assets) ? "Umsatz" : "Bilanzsumme"} – vermutlich falsch skalierte SEC-Daten.`);
     if (cls.captiveFinance) blockers.push(`Finanzierungstochter (Kundenfinanzierung ${fmtP(cls.captiveFinance.share, 0)} der Bilanzsumme): Industrie- und Finanzierungsgeschäft müssten getrennt bewertet werden; die Konzernzahlen vermischen beides.`);
     const priceDate = prices && isNum(prices.priceTime) ? new Date(prices.priceTime).toISOString().slice(0, 10) : null;
-    const ctx = { years, ttm, cls, price, priceDate, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
+    const filings = filingStatus(submissions, ttm.end);
+    const newerReport = filings && filings.staleCache ? filings.periodic.reportDate : newerInFacts(facts, ttm.end, years[years.length - 1].end); // jüngere Einreichung ohne Zahlen
+    const ctx = { years, ttm, cls, newerReport, price, priceDate, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
     let val = valuation(ctx);
     // Schuldenlücke (Audit 2D, C1): unwesentlich -> Näherung, das pessimistische Szenario rechnet mit Schulden + P; sonst unvollständig
     let debtGap = null, nka = null;
@@ -3374,9 +3500,9 @@ const Engine = (() => {
     if (ttm.niBridge) issues.push(`Nettogewinn im TTM übergeleitet, weil NetIncomeLoss nur bis ${fmtD(lastY.end)} gemeldet ist: ${ttm.niBridge.how} (${ttm.niBridge.tag}) = ${fmtM(ttm.niBridge.val)}`);
     const staleUsed = [...new Set(Object.values(val.bases).flatMap((b) => b.stale))].filter((k) => k !== "balance");
     if (staleUsed.length) issues.push(`Neuere Quartale fehlen für ${staleText(staleUsed)} – alle Berechnungen, die das brauchen, stehen vollständig auf dem Geschäftsjahr bis ${fmtD(lastY.end)}, die übrigen auf dem TTM bis ${fmtD(ttm.end)}`);
-    const filings = filingStatus(submissions, ttm.end);
-    if (filings && filings.staleCache) pen("SEC-Daten veraltet", clamp(0.25 * Math.round(days(ttm.end, filings.periodic.reportDate) / 91), 0.25, 1));
-    else if (filings && filings.pendingEarnings) pen("neue Quartalszahlen noch nicht enthalten", 0.25);
+    // fehlt die neueste Einreichung ganz, zählt das schon als Geschäftsjahresbasis (je Lücke ein Abzug)
+    if (filings && filings.staleCache && !(val.assumptions.fyBasis && val.assumptions.fyBasis.stale.includes("report"))) pen("SEC-Daten veraltet", clamp(0.25 * Math.round(days(ttm.end, filings.periodic.reportDate) / 91), 0.25, 1));
+    else if (filings && !filings.staleCache && filings.pendingEarnings) pen("neue Quartalszahlen noch nicht enthalten", 0.25);
     if (filings && filings.staleCache) issues.push(`SEC-Daten enden ${ttm.end}, es liegt aber bereits ein ${filings.periodic.form} für ${filings.periodic.reportDate} vor (veralteter Cache?)`);
     if (filings && filings.pendingEarnings) issues.push(`neue Quartalszahlen per 8-K am ${filings.earnings.filingDate} veröffentlicht – erst mit dem nächsten 10-Q/10-K in den XBRL-Daten`);
     if (!ttm.debtKnown && !sicI.isFin) gap(debtGapText(ttm) + (nka ? `. ${nka.text}` : ""));
@@ -3386,7 +3512,10 @@ const Engine = (() => {
       + `Wirkung ${fmtP(debtGap.effect)} des ${debtGap.basis === "dcf" ? "Eigenkapitalwerts – im pessimistischen Szenario eingerechnet" : "Börsenwerts"}` : "";
     if (debtApprox) issues.push(debtApprox);
     // Finance Leases mit ungeklärter Zuordnung (C2): nicht addiert, Höchstbetrag ausgewiesen
-    if (ttm.debtKnown && ttm.flGap > 0 && !sicI.isFin) {
+    if (ttm.debtKnown && ttm.flPartial && !sicI.isFin) {
+      issues.push(`Finance Leases unvollständig gemeldet (${ttm.flGapWhy}): in den Schulden nur der belegte Teil; möglicher Fehlbetrag ${isNum(ttm.flGap) ? `geschätzt ${fmtM(ttm.flGap)} (${ttm.flGapKind === "history" ? "Höchstwert der letzten 3 Jahre" : "Obergrenze, keine früheren Angaben"})` : "nicht eingrenzbar"}`);
+      pen("Finance Leases unvollständig", isNum(ttm.flGap) ? confRamp(ttm.flGap / val.mcap, CONF.amount) : CONF.amount[2]);
+    } else if (ttm.debtKnown && ttm.flGap > 0 && !sicI.isFin) {
       issues.push(`Finance Leases ${fmtM(ttm.flGap)}: Zuordnung zu den Schulden-Tags nicht eindeutig (${ttm.flGapWhy}), nicht addiert – Schulden höchstens um diesen Betrag zu niedrig`);
       pen("Finance Leases nicht eindeutig zugeordnet", confRamp(ttm.flGap / val.mcap, CONF.amount));
     }
@@ -3417,11 +3546,45 @@ const Engine = (() => {
       pen(`${CLAIM_LABEL[k]} fehlen am Bilanzstichtag`, confRamp(Math.abs(b.lastVal) / val.mcap, CONF.amount));
       gap(`${CLAIM_LABEL[k]} zuletzt am ${b.end} gemeldet (${fmtM(b.lastVal)}), am Bilanzstichtag fehlt der Wert – in der Überleitung nicht abgezogen`);
     }
-    // Doppelzählung höchstens in Höhe des Barwerts der Zinserträge: Bestand × rf nach Steuern / Diskontsatz
-    if (val.assumptions.bridgeItems && ttm.intIncStatus === "unknown" && fcfRelevant)
-      pen("Zinserträge evtl. doppelt gezählt", confRamp(ttm.cashAll * rfUse * (1 - A.tM) / A.r / val.mcap, CONF.amount));
-    if (val.assumptions.bridgeItems && ttm.intIncStatus === "unknown" && fcfRelevant && ttm.cashAll > 0.05 * val.mcap)
-      issues.push(`Zinserträge auf Cash & Wertpapiere (${fmtM(ttm.cashAll)}) nicht als Standard-Tag gemeldet – sie stecken im operativen Cashflow und der Bestand wird zusätzlich addiert (Wert evtl. leicht zu hoch)`);
+    // Zinserträge (Audit 2E): Barmittel allein belegen weder tatsächliche noch wesentliche Erträge. Ausdrücklich gemeldete 0 -> kein Abzug;
+    // nicht gemeldet und Bestand bis 5 % des Börsenwerts -> unwesentlich, kein Abzug; darüber Abzug nach der möglichen (nicht nachgewiesenen)
+    // Doppelzählung, höchstens Barwert der Zinserträge: Bestand × rf nach Steuern / Diskontsatz. Endet der Tag vor dem TTM-Ende, zählt die
+    // Lücke nur bei der Geschäftsjahresbasis.
+    if (val.assumptions.bridgeItems && ttm.intIncStatus === "unknown" && fcfRelevant && ttm.cashAll > 0) {
+      const seen = years.filter((y) => y.intInc > 0).pop(), minor = !(ttm.cashAll > 0.05 * val.mcap);
+      const ev = seen ? `zuletzt gemeldet für ${fyLabel(seen.end)}: ${fmtM(seen.intInc)}` : "auch früher nicht gemeldet";
+      if (minor) issues.push(`Zinserträge nicht gemeldet (${ev}); bei Cash & Wertpapieren von ${fmtP(ttm.cashAll / val.mcap)} des Börsenwerts unwesentlich, kein Abzug`);
+      else {
+        issues.push(`Zinserträge auf Cash & Wertpapiere (${fmtM(ttm.cashAll)}) nicht als Standard-Tag gemeldet (${ev}). Falls es sie gibt, stecken sie im operativen Cashflow und der Bestand wird zusätzlich addiert (Wert dann leicht zu hoch); nachgewiesen ist das nicht`);
+        pen("mögliche Zinserträge nicht gemeldet", confRamp(ttm.cashAll * rfUse * (1 - A.tM) / A.r / val.mcap, CONF.amount));
+      }
+    }
+    // Belegte Datenlücken (Audit 2E): Andere gemeldete Größen zeigen, dass ein Posten fehlt; Betrag oder Definition sind aber nicht
+    // eindeutig. Er wird deshalb gekennzeichnet, nicht ersetzt.
+    // Rest der Bilanzgleichung: Posten zwischen Eigen- und Fremdkapital (z. B. kündbare Minderheiten oder Vorzugsaktien)
+    const eqSum = isNum(ttm.equityTotal) ? ttm.equityTotal : isNum(ttm.equity) ? ttm.equity + (ttm.equityInclNci ? 0 : nz(ttm.nci)) : NaN;
+    const rest = ttm.assets - ttm.liab - eqSum; // bis 1 Mio. $: Rundung
+    if (rest > 1e6 && !isNum(ttm.nciRedeemable) && !isNum(ttm.nciTotal)) {
+      gap(`Bilanzgleichung geht nicht auf: ${fmtM(rest)} stehen weder im Fremd- noch im Eigenkapital (z. B. kündbare Minderheitsanteile oder Vorzugsaktien) – nicht zuzuordnen und nicht abgezogen`);
+      pen("Posten zwischen Eigen- und Fremdkapital nicht benannt", confRamp(rest / val.mcap, CONF.amount));
+    }
+    if (!isNum(ttm.pref) && !(ttm.src.pref && ttm.src.pref.status === "stale") && (ttm.prefLiq > 0 || ttm.prefDiv > 0)) {
+      gap(`Buchwert der Vorzugsaktien nicht gemeldet, obwohl ${ttm.prefLiq > 0 ? `eine Liquidationspräferenz von ${fmtM(ttm.prefLiq)}` : `Vorzugsdividenden von ${fmtM(ttm.prefDiv)}`} gemeldet ${ttm.prefLiq > 0 ? "ist" : "sind"} – nicht abgezogen`);
+      pen("Vorzugsaktien ohne Buchwert", ttm.prefLiq > 0 ? confRamp(ttm.prefLiq / val.mcap, CONF.amount) : CONF.input.pretax);
+    }
+    if (ttm.prefUsed > 0 && !isNum(ttm.prefDiv) && !isStale(ttm, "prefDiv") && ttm.prefDivUsed > 0) {
+      issues.push(`Vorzugsdividenden nicht gemeldet, aus Konzerngewinn − Gewinn der Stammaktionäre hergeleitet (${fmtM(ttm.prefDivUsed)}; kann weitere gewinnberechtigte Papiere enthalten)`);
+      pen("Vorzugsdividenden hergeleitet", CONF.input.pretax);
+    }
+    if (fcfRelevant && val.assumptions.useFcff && !isNum(lastY.opIncome) && !isStale(ttm, "opIncome") && isNum(ttm.ebit)) {
+      issues.push("operatives Ergebnis nicht gemeldet, aus Vorsteuergewinn + Zinsaufwand hergeleitet (kann nicht operative Posten enthalten)");
+      pen("operatives Ergebnis hergeleitet", CONF.input.pretax);
+    }
+    const noRev = years.filter((y) => !isNum(y.revenue) && isNum(y.netIncome));
+    if (noRev.length && isNum(ttm.revenue)) {
+      issues.push(`Umsatz für GJ ${yearSpan(noRev.map((y) => y.end.slice(0, 4)))} nicht gemeldet, obwohl ein Gewinn vorliegt – Wachstum und Mediane beruhen auf weniger Jahren`);
+      pen("Umsatzhistorie lückenhaft", 0.5 * noRev.length / years.length);
+    }
     if (cls.type === "financial" && ttm.prefUsed > 0 && !isNum(ttm.prefDivUsed)) { issues.push("Vorzugsdividenden nicht gefunden – ROE der Stammaktionäre evtl. leicht zu hoch"); pen("Vorzugsdividenden fehlen", confRamp(ttm.prefUsed / val.mcap, CONF.amount)); }
     // FFO-Näherung: betrifft P/FFO direkt, das Dividendenmodell nur über das Startwachstum
     if (cls.type === "reit" && ttm.ffoStatus !== "nareit") pen(ttm.ffoStatus === "none" ? "FFO nicht ermittelbar" : "FFO nur näherungsweise nach Nareit", { partial: 0.125, approx: 0.25, none: 0.5 }[ttm.ffoStatus]);
@@ -3542,14 +3705,14 @@ const Engine = (() => {
     if (!blockers.length && noTv) caveats.push({ kind: "noTV", label: "Kein Endwert, kein DCF", text: noTv.text });
     // Audit 2E: Schuldensperre und Geschäftsjahresbasis stehen vor den übrigen Datenlücken
     if (!blockers.length && debtLock) caveats.push({ kind: "debtLock", label: "Wesentliche Schuldenlücke", text: ctx.nkaInvalid });
-    if (!blockers.length && onFy) { caveats.push({ kind: "fyBasis", label: noValue ? "DCF auf Geschäftsjahresbasis ohne Ergebnis" : A.fyBasis.change.material ? "Bewertung auf Geschäftsjahresbasis, Finanzlage seither wesentlich verändert" : "Bewertung auf Geschäftsjahresbasis", text: A.fyBasis.text }); issues.push(A.fyBasis.text.replace(/\.$/, "")); }
+    if (!blockers.length && onFy) { caveats.push({ kind: "fyBasis", label: A.fyBasis.change.material ? "Wert überholt: seit dem Geschäftsjahr wesentlich verändert" : A.fyBasis.lock ? "Entwicklung seit dem Geschäftsjahr nicht beurteilbar" : noValue ? "DCF auf Geschäftsjahresbasis ohne Ergebnis" : "Bewertung auf Geschäftsjahresbasis", text: A.fyBasis.text }); issues.push(A.fyBasis.text.replace(/\.$/, "")); }
     if (!blockers.length) for (const t of [...capexIssues, ...gaps]) caveats.push({ kind: "data", label: "Datenlücke", text: t });
     const tight = A.warn.find((w) => w.code === "tight");
     if (!blockers.length && tight && val.intrinsic && fcfRelevant)
       caveats.push({ kind: "tight", label: "Knapper Abstand rT − gT", text: `Die Reife-Kapitalkosten (${fmtP(A.rT)}) liegen nur ${fmtP(A.rT - A.gT)} über dem ewigen Wachstum. Annahmen zur Rendite auf Neuinvestitionen verändern den Endwert dann stark (Sensitivität C).` });
     if (!blockers.length && vdc && vdc.conflict) caveats.push({ kind: "conflict", label: "Methoden widersprechen sich", text: vdc.sub });
     else if (!blockers.length && val.relLimit) caveats.push({ kind: "break", label: "Strukturbruch", text: `Historische Multiples nur eingeschränkt vergleichbar: ${val.relLimit.reasons.join("; ")}.` });
-    if (!blockers.length && isNum(A.tvShare) && A.tvShare > 0.8 && val.intrinsic)
+    if (!blockers.length && isNum(A.tvShare) && A.tvShare > 0.8 && val.intrinsic && !(vdc && vdc.fyLock))
       caveats.push({ kind: "tvShare", label: "Wert hängt am Endwert", text: `${fmtP(A.tvShare, 0)} des operativen Werts stammen aus dem Endwert nach Jahr 10.` });
     // unwesentliche Schuldenlücke: im pessimistischen Szenario eingerechnet, deshalb letzter Rang
     if (!blockers.length && debtApprox) caveats.push({ kind: "debtApprox", label: "Finanzschulden teilweise geschätzt", text: debtApprox });
@@ -3565,7 +3728,7 @@ const Engine = (() => {
   }
 
   return {
-    ffoOf, FFO_RE_TAGS, basesOf, dcfRecord, netIncomeBridge, staleText, fyLabel, CONF_NO_VALUE, CONF_NO_COMPARE, analyze, assessDebtGap, assessNka, netBorrowing, DEBT_GAP, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, residualIncome, debtRangeText, ffoNote, CONF, confRamp, RI_PERSIST, RI_YEARS, PB_LIMITS, PB_TOL, pbStatus, solveImpliedRe, fadeAt, targetMargin, MARGIN_REVERSION, solve, amtCagr, parseYahoo, parseStooq, parseFred,
+    ffoOf, FFO_RE_TAGS, basesOf, dcfRecord, newerInFacts, changeOf, interimChange, FY_CHANGE, netIncomeBridge, staleText, fyLabel, CONF_NO_VALUE, CONF_NO_COMPARE, analyze, assessDebtGap, assessNka, netBorrowing, DEBT_GAP, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, residualIncome, debtRangeText, ffoNote, CONF, confRamp, RI_PERSIST, RI_YEARS, PB_LIMITS, PB_TOL, pbStatus, solveImpliedRe, fadeAt, targetMargin, MARGIN_REVERSION, solve, amtCagr, parseYahoo, parseStooq, parseFred,
     pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf, interestSourceText, shareBasisOf, shareInstruments, SHARE_KIND_TEXT, checkPretax, interestChain, tsmIncrement,
     marketStats, ttmOf, flowSeries, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
@@ -3803,7 +3966,7 @@ const Engine = (() => {
     if (f) {
       s += `<rect x="${P.l}" width="${W - P.l - P.r}" y="${y(f.high)}" height="${Math.max(1, y(f.low) - y(f.high))}" fill="${css("--band")}"/>`;
       s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(f.mid)}" y2="${y(f.mid)}" stroke="${css("--series-1")}" stroke-dasharray="4 4" stroke-width="1.5"/>`;
-      s += `<text class="lbl" x="${W - P.r + 6}" y="${y(f.mid) + 4}">${res.val.intrinsic ? "innerer W." : "fair"} ${fmtUsd(f.mid)}</text>`;
+      s += `<text class="lbl" x="${W - P.r + 6}" y="${y(f.mid) + 4}">${res.val.intrinsic ? (res.val.assumptions.fyBasis ? Engine.fyLabel(res.val.assumptions.fyBasis.end) : "innerer W.") : "fair"} ${fmtUsd(f.mid)}</text>`;
       if (Math.abs(y(f.high) - y(f.mid)) > 13) s += `<text x="${W - P.r + 6}" y="${y(f.high) + 4}">${fmtUsd(f.high)}</text>`;
       if (Math.abs(y(f.low) - y(f.mid)) > 13) s += `<text x="${W - P.r + 6}" y="${y(f.low) + 4}">${fmtUsd(f.low)}</text>`;
     }
@@ -3994,7 +4157,7 @@ const Engine = (() => {
     const INAME = { dcf: "DCF", dcfRev: "DCF", pbJust: "Residualgewinn", ddm: "Dividendenmodell" };
     const intrName = [...new Set(v.methods.filter((m) => m.kind === "intrinsic").map((m) => INAME[m.key]))].join(" + ");
     const tile = (title, g, isPrim, note) => g ? `<div class="vtile${isPrim ? " primary" : ""}"><div class="vt-h">${title}</div><div class="vt-v">${fmtUsd(g.mid)}</div>
-        <div class="vt-s">${fmtUsd(g.low)} – ${fmtUsd(g.high)} · <span style="color:var(${vd && vd.unreliable ? "--text-secondary" : g.mid >= res.price ? "--good-text" : "--critical-text"})">${g.mid >= res.price ? "+" : ""}${fmtP(g.mid / res.price - 1)}</span></div>${note ? `<div class="vt-s">${note}</div>` : ""}${vd && vd.unreliable ? '<div class="vt-s">nur rechnerisch – nicht belastbar (siehe Urteil)</div>' : ""}</div>`
+        <div class="vt-s">${fmtUsd(g.low)} – ${fmtUsd(g.high)} ${vd && vd.fyLock ? "" : ` · <span style="color:var(${vd && vd.unreliable ? "--text-secondary" : g.mid >= res.price ? "--good-text" : "--critical-text"})">${g.mid >= res.price ? "+" : ""}${fmtP(g.mid / res.price - 1)}</span>`}</div>${note ? `<div class="vt-s">${note}</div>` : ""}${vd && vd.unreliable ? `<div class="vt-s">${vd.fyLock ? "nur Kontext, kein Urteil" : "nur rechnerisch – nicht belastbar (siehe Urteil)"}</div>` : ""}</div>`
       : `<div class="vtile"><div class="vt-h">${title}</div><div class="vt-v">–</div><div class="vt-s">${title.startsWith("Innerer") && v.assumptions.dcfInvalid ? esc(v.assumptions.dcfInvalid) : isNum(v.assumptions.dcfDropped) && title.startsWith("Innerer") ? "DCF ≤ 0: Nettoschulden übersteigen den Barwert" + (res.ttm.debtProxy ? " (Schulden geschätzt)" : "") : !(res.shares > 0) ? "Aktienanzahl fehlt" : "nicht anwendbar"}</div></div>`;
     const sens = v.sens;
     const cell = (x, cls = "") => `<td class="${cls}">${isNum(x) ? (x > 0 ? fmtUsd(x) : "&lt; 0") : "n. d."}</td>`;
@@ -4200,6 +4363,7 @@ const Engine = (() => {
       <div class="vmain">
         <div class="vlabel" title="${esc(BAND_TIP)}"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}${vd && vd.dist && !vd.unreliable ? `<span class="vpos">${esc(vd.dist.short)}</span>` : ""}</div>
         ${vd && vd.dist && !vd.unreliable ? `<div class="vdist">${esc(vd.dist.text)}</div>` : ""}
+        ${vd && vd.fyLock && v.intrinsic ? `<div class="vdist">${esc(`Historischer Wert zum ${v.assumptions.fyBasis.end.split("-").reverse().join(".")}${isNum(v.assumptions.fyBasis.ageMonths) ? ` (${nf(0).format(v.assumptions.fyBasis.ageMonths)} Monate alt)` : ""}: ${fmtUsd(v.intrinsic.mid)}, Spanne ${fmtUsd(v.intrinsic.low)}–${fmtUsd(v.intrinsic.high)}`)}</div>` : ""}
         ${!vd ? '<div class="vsub">Zu wenige anwendbare Methoden.</div>' : ""}
         ${impShort ? `<div class="vimp">${impShort}</div>` : ""}
         ${cavHtml}
@@ -4210,7 +4374,7 @@ const Engine = (() => {
         <div>
           ${vd && vd.sub && !vd.unreliable ? `<div class="vsub" style="margin-top:0">${esc(vd.sub)}</div>` : ""}
           ${f ? `<div class="vtiles">
-            ${tile(`Innerer Wert${intrName ? " (" + esc(intrName) + ")" : ""}`, v.intrinsic, vd && vd.basis === "intrinsic", "")}
+            ${tile(v.assumptions.fyBasis && v.intrinsic ? `Historischer Wert${intrName ? " (" + esc(intrName) + ")" : ""} zum ${esc(v.assumptions.fyBasis.end.split("-").reverse().join("."))}` : `Innerer Wert${intrName ? " (" + esc(intrName) + ")" : ""}`, v.intrinsic, vd && vd.basis === "intrinsic", "")}
             ${tile("Hist. Multiples", v.relative, vd && vd.basis === "relative", "")}
           </div>
           <div class="kv">
