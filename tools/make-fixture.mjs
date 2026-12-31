@@ -18,6 +18,10 @@
 // Übernommen werden nur Einträge, die bis zum Abrufdatum der Fixture (Feld "fetched") eingereicht waren.
 // Kurse, Einreichungen und vorhandene Fakten bleiben unverändert, damit Vorher/Nachher-Vergleiche
 // allein die Methodik messen. Ohne Ticker werden alle Fixtures ergänzt.
+//   --only TAG1,TAG2   nur diese Tags ergänzen
+//   --out <datei>      Ergebnis in eine eigene Datei schreiben (genau ein Ticker); die ursprüngliche Fixture bleibt unverändert
+// Der Abruf bei der SEC verlangt hier ein gesetztes SEC_UA. Beispiel (Realty Income, FFO-Bestandteile):
+//   node tools/make-fixture.mjs --add-tags --only ImpairmentOfRealEstate,... --out tests/fixtures/O-ergaenzt.json O
 
 import fs from "node:fs";
 import path from "node:path";
@@ -110,8 +114,12 @@ async function cikFor(t) {
 const argv = process.argv.slice(2);
 if (argv[0] === "--add-tags") {
   const fi = argv.indexOf("--from"), fromDir = fi > 0 ? argv[fi + 1] : null;
-  const want = argv.slice(1).filter((a, i) => !(fi > 0 && (i + 1 === fi || i + 1 === fi + 1))).map((t) => t.toUpperCase());
-  const files = fs.readdirSync(outDir).filter((f) => f.endsWith(".json") && f !== "SPY.json")
+  const optOf = (k) => { const i = argv.indexOf(k); return i > 0 ? argv[i + 1] : null; };
+  const only = optOf("--only") ? new Set(optOf("--only").split(",")) : null, outFile = optOf("--out");
+  const want = argv.slice(1).filter((a, i) => !a.startsWith("--") && !["--from", "--only", "--out"].includes(argv[i])).map((t) => t.toUpperCase());
+  if (outFile && want.length !== 1) { console.error("--out verlangt genau einen Ticker"); process.exit(1); }
+  if (!fromDir && !process.env.SEC_UA) { console.error("SEC_UA ist nicht gesetzt – kein Abruf mit einer Ersatzkennung"); process.exit(1); }
+  const files = fs.readdirSync(outDir).filter((f) => f.endsWith(".json") && f !== "SPY.json" && !f.endsWith("-ergaenzt.json"))
     .filter((f) => !want.length || want.includes(f.replace(/\.json$/, "")));
   for (const file of files) {
     const p = path.join(outDir, file);
@@ -129,7 +137,7 @@ if (argv[0] === "--add-tags") {
     const have = fx.facts.facts["us-gaap"] || (fx.facts.facts["us-gaap"] = {});
     const added = [];
     for (const [tag, v] of Object.entries((full.facts && full.facts["us-gaap"]) || {})) {
-      if (!TAGS.has(tag) || have[tag]) continue;
+      if (!(only ? only.has(tag) : TAGS.has(tag)) || have[tag]) continue;
       const units = {};
       for (const [u, arr] of Object.entries(v.units || {})) {
         const keep = arr.filter((e) => e.filed && e.filed <= cutoff)
@@ -138,8 +146,10 @@ if (argv[0] === "--add-tags") {
       }
       if (Object.keys(units).length) { have[tag] = { units }; added.push(tag); }
     }
-    fs.writeFileSync(p, JSON.stringify(fx));
-    console.log(`${file}: ${added.length ? added.join(", ") : "keine neuen Tags"} (Stand bis ${cutoff})`);
+    const target = outFile ? path.resolve(outFile) : p;
+    if (outFile && target === p) { console.error("--out darf die ursprüngliche Fixture nicht überschreiben"); process.exit(1); }
+    fs.writeFileSync(target, JSON.stringify(fx));
+    console.log(`${path.basename(target)}: ${added.length ? added.join(", ") : "keine neuen Tags"} (Stand bis ${cutoff})`);
     if (!fromDir) await new Promise((res) => setTimeout(res, 250)); // SEC schonen
   }
   process.exit();

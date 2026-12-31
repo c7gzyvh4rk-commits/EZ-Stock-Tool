@@ -154,14 +154,23 @@ Bei Schwellen dieser Art gibt es keinen „richtigen“ Wert. Ein Hebel von 3 tr
   | Neuverschuldung des Betas, aktuell und Reifephase | enthalten: (D + L)/E bzw. Branchen-D/E laut `betas.xls` (inkl. Leasing) | enthalten (in D) |
   | WACC-Gewichte und Fremdkapitalkosten, aktuell und Reifephase | nicht enthalten; Reifephase: Branchen-D/E × (1 − Leasinganteil an den Branchenschulden aus `leaseeffect.xls`) | enthalten |
   | operativer Cashflow | Miete mindert EBIT und Cashflow | nur der Zinsanteil; die Tilgung steht im Finanzierungs-Cashflow |
-  | Überleitung zum Eigenkapital | nur angezeigt („im Cashflow“), kein Abzug | als Finanzschuld abgezogen: im Schulden-Tag enthalten oder gesondert addiert, nie beides |
+  | Überleitung zum Eigenkapital | nur angezeigt („im Cashflow“), kein Abzug | als Finanzschuld abgezogen: je Fristigkeit (kurz-/langfristig) im Schulden-Tag enthalten oder gesondert addiert, nie beides (Audit 2D, C2) |
 
   Leasingangaben gelten bis 380 Tage vor dem Bilanzstichtag (viele Firmen melden sie nur im 10-K). Ältere Werte (z. B. INTC, zuletzt Dezember 2021) werden **nicht verwendet**, sondern als Datenlücke ausgewiesen. Damodarans Spalte „Market Debt to Capital without leases“ wird nicht verwendet, weil sie Leasing teilweise noch enthält; der Leasinganteil („Lease Debt as % of Total Debt“) ist je Branche eindeutig. Fehlt er, bleibt das Branchen-D/E einschließlich Leasing und wird so gekennzeichnet.
-- **Schuldenstatus** (Audit 2C, M9b): Fehlende Schulden-Tags oder ein fehlender Zinsaufwand belegen **keine** Schuldenfreiheit und werden nie automatisch zu null.
-  - *Gemeldet:* mindestens ein Schulden-Tag zum Bilanzstichtag mit einem Wert über null.
-  - *Belegte Null:* Ein umfassender Schulden-Tag (langfristige Schulden ohne kurzfristigen Teil oder Gesamtschulden) meldet zum Bilanzstichtag ausdrücklich 0, und kein anderer Schulden-Tag widerspricht. Kein ausreichender Beleg sind: fehlende Tags, fehlender Zinsaufwand, eine Null nur für einen Teil (z. B. Commercial Paper) und eine Null aus einer älteren Bilanz.
-  - *Unbekannt:* sonst. Die Lücke steht als Vorbehalt in Hauptansicht, Risiken, Überleitung und Bericht (`--capital`) und kostet Konfidenz. Bewertet wird auf Eigenkapitalebene (Cashflow nach Zinsen, Eigenkapitalkosten); dort geht keine Schuldenhöhe ein. EV-Multiples entfallen.
-  - Die langfristigen Verbindlichkeiten bleiben nur als gekennzeichnete **Obergrenze** für die EV-Anzeige erhalten. Sie sind kein Schuldenmaß und wirken weder auf den inneren Wert noch auf das Urteil.
+
+  Ob ein Schulden-Tag Finance Leases enthält, folgt aus seiner Bezeichnung bzw. Definition, nicht aus passenden Summen: Zahlengleichheit ist nur ein Hinweis. Fehlt die Aufteilung nach Fristigkeit oder widersprechen sich Definition und Summe (TDG), wird nichts addiert und der Höchstbetrag ausgewiesen. Die Zuordnung zum Bilanzposten steht nicht in den Company Facts.
+- **Schuldenstatus** (Audit 2C M9b, Audit 2D C1): Fehlende Schulden-Tags, ein fehlender Zinsaufwand oder die Null eines Teil-Tags belegen **keine** Schuldenfreiheit. Entscheidend ist, ob lang- **und** kurzfristige Finanzschulden zum Bilanzstichtag abgedeckt sind.
+
+  | Status | Bedingung | Bewertung |
+  |---|---|---|
+  | gemeldet / belegte Null | lang- und kurzfristiger Teil abgedeckt, kein Widerspruch | FCFF/WACC |
+  | Näherung | langfristiger Teil umfassend gemeldet, der Rest fehlt, die Lücke ist voraussichtlich unwesentlich | FCFF/WACC, gekennzeichnet (≈), mit Konfidenzabzug |
+  | unvollständig | nur einzelne Instrumente bzw. Teile, ein Widerspruch oder eine wesentliche Lücke | Eigenkapitalebene |
+  | unbekannt | keine aussagekräftige Angabe zum Stichtag | Eigenkapitalebene |
+
+  - **Größe der Lücke:** P = Höchstwert des fehlenden Teils in den letzten 3 Jahren (eine *Schätzgröße, keine Obergrenze*), ohne solche Angaben P = B. Obergrenze B = kurzfristige Verbindlichkeiten − erfasste kurzfristige Schulden. Mit Schulden + P werden Beta, WACC und Überleitung neu gerechnet. Bis 5 % Wirkung auf den Eigenkapitalwert: Näherung; 5–10 %: nur mit Gegenbeleg (letzte Angabe 0 und passender Bruttobetrag); darüber: unvollständig. Ein qualitativer Widerspruch (Tags, Bruttoschulden, Zinsaufwand, starke Veränderung) schließt die Näherung auf jeder Stufe aus. Beide Marken sind Heuristiken, keine Norm.
+  - Bei einer Näherung gilt im pessimistischen Szenario der niedrigere Wert aus beiden Rechnungen; Basiswert und Rückrechnung verwenden den belegten Betrag. Die Unsicherheit kostet einmal Konfidenz (die Spannweite wird ohne P gemessen).
+  - **Unvollständig/unbekannt:** kein Schuldenbetrag in WACC, EV, EV-Multiples, ROIC oder Nettoverschuldung; ausgewiesen werden Mindest- und Höchstbetrag (alle Verbindlichkeiten ohne Operating Leases). Der Cashflow nach Zinsen ist nur bei konstantem Schuldenstand ein FCFE (Damodaran: FCFE = operativer Cashflow − Capex + Nettokreditaufnahme). Diese Annahme steht in der Ansicht. Ist die Nettokreditaufnahme wesentlich oder nicht eingrenzbar (Mittel der letzten 3 Jahre bzw. Rückzahlung der Obergrenze, dieselben Marken; mittlerer Betrag und Schwankungsbreite werden mitgeprüft, sperren aber nicht allein), gibt es **keinen inneren Wert** (z. B. F).
 - **Keine Kappung** der Eigenkapitalkosten oder des WACC mehr (früher 7–14 %). Außerhalb von 5–16 % erscheint ein Hinweis.
 
 ### 3. DCF mit Reifephase (Terminal-WACC)
@@ -203,13 +212,13 @@ Wert = Buchwert der Stammaktionäre + Σ (ROE_t − r) × Buchwert_{t−1}/(1 + 
 
 - Bei einer Überrendite ist „verschwindet“ der pessimistische Fall, bei einer Unterrendite „bleibt“. Die Hälfte im Basisfall ist eine **dokumentierte Setzung**, keine geschätzte Basisrate. Die Tabelle „Persistenz“ zeigt zusätzlich eine Anpassung über 20 statt 10 Jahre.
 - **Wachstum und Ausschüttung passen zusammen:** Das Buchwertwachstum startet bei (1 − Ausschüttung inkl. Rückkäufen, Summe der letzten 5 Jahre) × ROE und läuft auf dasselbe ewige Wachstum von 2,5 % wie in allen Modellen; danach ist die Ausschüttungsquote 1 − g/ROE. Der Barwert der so entstehenden Ausschüttungen ergibt denselben Wert (Kontrollrechnung im Test). Wird negativ ausgeschüttet (Kapitalbedarf), erscheint ein Hinweis.
-- **Rückrechnung:** dasselbe Modell rückwärts nach dem ROE, der nach 10 Jahren bleiben muss, ausgedrückt auch als Anteil der heutigen Überrendite (Persistenz), dazu die impliziten Eigenkapitalkosten bei der Persistenz des Basisszenarios. Liegt das Markt-KBV außerhalb der Modellgrenzen 0,3–4, gibt es keine Rückrechnung.
+- **Rückrechnung:** dasselbe Modell rückwärts nach dem ROE, der nach 10 Jahren bleiben muss, ausgedrückt auch als Anteil der heutigen Überrendite (Persistenz), dazu die impliziten Eigenkapitalkosten bei der Persistenz des Basisszenarios. Liegt das Markt-KBV außerhalb der Modellgrenzen 0,3–4, gibt es keine Rückrechnung. Genau auf einer Grenze (relative numerische Toleranz 0,0001) ergeben viele Renditen dasselbe Modell-KBV; dann steht dort eine Schranke (≥ bzw. ≤) statt eines Einzelwerts. Implizite Eigenkapitalkosten erscheinen nur, wenn die Lösung nachweislich eindeutig ist (KBV > 1 immer; darunter wird geprüft) (Audit 2D, C4).
 
 ### 3b. REITs: zweistufiges Dividendenmodell (Audit 2C, M3)
 
 - Die gezahlte Dividende wächst zunächst mit dem FFO je Aktie (CAGR 5J, begrenzt auf −2 … 12 %), das Wachstum läuft über 10 Jahre linear auf 2,5 % aus; Endwert = Dividende₁₁/(r − 2,5 %). Das ewige Wachstum ist damit nie höher als in den anderen Modellen. Vorher galt das (gekürzte) FFO-Wachstum ewig.
 - **Rückrechnung:** dasselbe Modell nach dem Startwachstum der Dividende. Zur Orientierung steht dabei das konstante ewige Wachstum, das der Kurs im einstufigen Modell voraussetzt.
-- **FFO nach Nareit:** Gewinn der Stammaktionäre + Abschreibungen − Veräußerungsgewinne aus Immobilien + Wertminderungen auf Immobilien. Fehlen die Tags für die beiden letzten Posten, wird ohne sie gerechnet, der FFO heißt „näherungsweise“, und die Konfidenz sinkt. In der Fixture von O fehlen beide Tags; zudem enthalten die Abschreibungen auch solche auf Nicht-Immobilien. AFFO und verwässernde Kapitalerhöhungen werden nicht modelliert.
+- **FFO nach Nareit** (Audit 2D, C3): Gewinn der Stammaktionäre + Abschreibungen auf Immobilien − Veräußerungsgewinne aus Immobilien + Wertminderungen auf Immobilien, alle für dieselbe Periode. „Nach Nareit“ heißt der FFO nur, wenn alle Bestandteile mit immobilienbezogenen Tags gemeldet sind (auch 0) und die Bereinigungen für nicht konsolidierte Beteiligungen, Minderheiten und Kontrollwechsel nachweislich nicht einschlägig sind (gemeldete 0). Sonst heißt er „teilweise nach Nareit“ oder „grobe Näherung“, die fehlenden Bestandteile werden genannt und kosten Konfidenz. Ohne Abschreibungen gibt es keinen FFO. Historisches P/FFO und FFO-Wachstum vergleichen nur Jahre mit denselben Bestandteilen. O bleibt eine Näherung. AFFO und verwässernde Kapitalerhöhungen werden nicht modelliert.
 
 ### 4. Sensitivität, Reverse-DCF, Reverse-WACC
 
@@ -238,10 +247,11 @@ Wert = Buchwert der Stammaktionäre + Σ (ROE_t − r) × Buchwert_{t−1}/(1 + 
   | Endwertanteil | Barwert des Endwerts/Wert | 50 % | 90 % | 0,5 |
   | Methodenstreuung | größerer Wert aus Streuung und Abweichung innerer Wert/Multiples | 10 % | 50 % | 1 (nur eingeschränkt vergleichbare Multiples: mindestens 0,5) |
   | veraltete oder fehlende Beträge (Wertpapiere, Ansprüche, Zinserträge, SBC) | Betrag/Börsenwert (SBC: /Cashflow) | 2 % | 20 % | 1 |
-  | Finanzschulden unbekannt | Obergrenze (alle Verbindlichkeiten außer Operating Leases)/(Börsenwert + Obergrenze) | 2 % (Sockel 0,25) | 30 % | 1 |
+  | Finanzschulden unbekannt/unvollständig bzw. Nettokreditaufnahme (nur der größere Abzug) | offener Betrag/(Börsenwert + offener Betrag) | 2 % (Sockel 0,25) | 30 % | 1 |
+  | Finanzschulden teilweise geschätzt | Wirkung der Neuberechnung mit P | 0 % | 10 % | 0,5 |
   | Leasingverbindlichkeit veraltet | letzter Wert/Börsenwert | 2 % | 20 % | 0,25 |
 
-  Feste Abzüge: Zinsaufwand geschätzt 0,5 / annualisiert 0,75 / fehlt trotz Schulden 1; Vorsteuergewinn aus Prüfwert 0,25; Aktienbasis genähert 0,25 / unsicher 0,5; Capex der Basis geschätzt oder unbekannt 0,5–1, nur einzelne Vorjahre anteilig bis 0,5; Verlustphase 1; kein innerer Wert 0,5; nur eine Methode 0,5; knapper Abstand rT − gT 0,5; weniger als 6 Geschäftsjahre 0,5; Standardwerte für Zins oder Beta je 0,5, für die ERP 0,25; keine Branche 0,5, Branche nur über SIC 0,25; Splits heuristisch 0,25; neue Quartalszahlen fehlen 0,25; veraltete SEC-Daten 0,25 je Quartal bis 1; FFO-Näherung 0,25. Hinweise ohne Wertwirkung (z. B. korrigierte Größenordnung der Aktienzahl) kosten nichts.
+  Feste Abzüge: Zinsaufwand geschätzt 0,5 / annualisiert 0,75 / fehlt trotz Schulden 1; Vorsteuergewinn aus Prüfwert 0,25; Aktienbasis genähert 0,25 / unsicher 0,5; Capex der Basis geschätzt oder unbekannt 0,5–1, nur einzelne Vorjahre anteilig bis 0,5; Verlustphase 1; kein innerer Wert 0,5; nur eine Methode 0,5; knapper Abstand rT − gT 0,5; weniger als 6 Geschäftsjahre 0,5; Standardwerte für Zins oder Beta je 0,5, für die ERP 0,25; keine Branche 0,5, Branche nur über SIC 0,25; Splits heuristisch 0,25; neue Quartalszahlen fehlen 0,25; veraltete SEC-Daten 0,25 je Quartal bis 1; FFO teilweise nach Nareit 0,125 / grobe Näherung 0,25 / nicht ermittelbar 0,5. Hinweise ohne Wertwirkung (z. B. korrigierte Größenordnung der Aktienzahl) kosten nichts.
 
   Alle Schwellen sind Setzungen. **Die Konfidenz ist keine Trefferwahrscheinlichkeit** und wurde nicht an Börsenkursen kalibriert; auch „hoch“ sagt nur, dass Daten, Methoden und Spanne wenig Unsicherheit zeigen, nicht, dass das Urteil eintrifft.
 - **Urteil:** „Fair bewertet“ heißt, der Kurs liegt zwischen pessimistischem und optimistischem Szenario, nicht am Basiswert. „Günstig“/„Teuer“ = bis 15 % unter/über dieser Spanne, „deutlich“ = weiter entfernt. Direkt neben dem Urteil steht deshalb die Lage zum Basiswert (z. B. TDG: „Fair bewertet · Kurs 23 % über Basiswert“), darunter Basiswert und Spanne.
@@ -314,7 +324,8 @@ Die Damodaran-Daten liegen als **Snapshot** im Block `<script id="damodaran" typ
 ## Nächste Schritte
 
 - **Basisraten in den Annahmen**, nicht nur als Hinweis: Mauboussin & Callahan, [„Bayes and Base Rates 2.0“](https://www.morganstanley.com/im/en-gb/institutional-investor/insights/consilient-observer/bayes-and-base-rates-2.html) (Consilient Observer, 13.05.2026). Startwachstum und Margenpfad an Verteilungen nach Größe und Branche ausrichten. Nominal und real trennen. 10-Jahres-CAGRs nicht als Startwachstum verwenden. Vergleiche nur bei gleicher Messgröße und Laufzeit (z. B. eingepreiste 10J-Umsatz-CAGR gegen die 10J-Umsatz-Basisrate derselben Größenklasse). Die Website der Quelle lässt automatisierte Abrufe nicht zu; die Zahlen müssen aus dem PDF übernommen werden. Bis dahin ist der Größen-Check eine gekennzeichnete Faustregel ohne Zahlenangabe.
-- **Nareit-Bereinigung für O** nachladen (`node tools/make-fixture.mjs --add-tags` mit `SEC_UA`), damit FFO, Wachstum und P/FFO ohne Näherung rechnen.
+- **Nareit-Bereinigung für O** nachladen (`make-fixture.mjs --add-tags --only … --out tests/fixtures/O-ergaenzt.json O` mit `SEC_UA`). Die Bereinigungen für Beteiligungen und Minderheiten bleiben auch dann offen, solange es dafür keine Standard-Tags gibt.
+- **Gewinn im TTM bei Tag-Wechsel:** Endet `NetIncomeLoss` früher als das TTM, obwohl `NetIncomeLossAvailableToCommonStockholdersBasic` weiterläuft (O), bleiben Gewinn je Aktie, KGV und ROE auf dem letzten Geschäftsjahr. Der FFO ist seit Audit 2D periodengleich.
 - **At-equity-Beteiligungen ohne gemeldete Ausschüttungen** (z. B. KO, XOM) bewerten statt nur anzeigen.
 - **ROIC** auf das konsolidierte Kapital (inkl. Minderheiten) beziehen, passend zum konsolidierten NOPAT.
 - **Sondereffekte in der TTM-Marge** erkennen (z. B. einmalige Steuererträge), bevor sie in die Endwert-Marge eingehen.
@@ -337,6 +348,7 @@ Die Tests laufen ohne Netz:
 - `tests/worker.test.mjs` prüft die SEC-Grenze ohne Netzwerk: gleitendes Fenster (30 gleichzeitige Anfragen nach Ruhephase und Dauerlast: nie mehr als 10 je 1.000 ms), 429/Retry-After, Fail-closed (fehlendes Binding, DO-Fehler, fehlerhafte Antwort → 503 ohne SEC-Abruf), den Dev-Weg, Herkunftsprüfung (auch `Origin: null`) und Host-Allowlist.
 - `tests/audit-2b.test.mjs` prüft die DCF-Methodik aus Audit 2B: Grenzsteuersatz mit Quelle und Rückfall (M1), Cashflow = NOPAT − Reinvestition ohne Sprung zum Endwert (M2), symmetrische Margen-Normalisierung mit einstellbarem λ (M6) sowie Bewertungsstichtag und Abzinsungskonvention (M8).
 - `tests/audit-2c.test.mjs` prüft Audit 2C: Darstellung der Rückrechnung (Umsatz/Cashflow, Reverse-WACC), REIT- und Bankenmodell samt Rundreise auf 0,1 % (M3, M4), gleich normalisierte Multiples und Verlustjahre (M5), Konfidenz nach Wesentlichkeit (M7), Leasing einmal erfasst und Äquivalenz beider Varianten (M9), Schuldenstatus (M9b) und Steuersatz im WACC (M10).
+- `tests/audit-2d.test.mjs` prüft Audit 2D: Vollständigkeit der Finanzschulden (C1), Finance Leases je Fristigkeit (C2), FFO-Einstufung (C3) und die KBV-Grenzen der Rückrechnung (C4).
 - `tests/audit-regression.test.mjs` überführt die Nachweistests des Audits (Stand f05f7af) in Regressionstests mit umgekehrter Aussage (F1, F1b, F2, F3, F4, T1, T2) und prüft die Rundreisen Reverse-DCF, Reverse-WACC und Banken-Rückrechnung für alle DCF-Firmen auf 0,1 %.
 
 Werkzeuge:
@@ -345,6 +357,7 @@ Werkzeuge:
 node tools/make-fixture.mjs NVDA KO XOM=34088   # Fixtures neu erzeugen (SEC_UA setzen)
 node tools/make-fixture.mjs --add-tags          # fehlende Tags ergänzen, nur Einträge bis zum Abrufdatum der Fixture (SEC_UA setzen)
 node tools/make-fixture.mjs --add-tags --from <ordner>   # dasselbe offline aus vorher geladenen Company Facts (<ordner>/<TICKER>.json)
+node tools/make-fixture.mjs --add-tags --only TAG1,TAG2 --out <datei> TICKER   # nur diese Tags, Ergebnis in eigener Datei
 node tools/report.mjs                           # Bewertungsübersicht aller Fixtures
 node tools/report.mjs --html alt.html           # dieselbe Übersicht mit einem älteren Stand der Engine
 node tools/report.mjs --dcf                     # zusätzlich DCF-Pfad: Margen, Steuersatz, Reinvestition, Übergang zum Endwert
@@ -354,7 +367,7 @@ node tools/report.mjs --confidence              # zusätzlich Konfidenzpunkte mi
 node tools/report.mjs --sector                  # zusätzlich Banken-Persistenzszenarien und REIT-Dividendenmodell
 ```
 
-`docs/vergleich-2026-12-korrektur-2c.md` zeigt die Wirkung von Audit 2C (Banken, REITs, Zykliker-Multiples, Konfidenz, Leasing, Schuldenstatus, Steuersatz im WACC), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2b.md` zeigt die Wirkung der DCF-Methodik aus Audit 2B (Grenzsteuersatz, NOPAT-Pfad, Margen-Normalisierung, Stichtag), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
+`docs/vergleich-2026-12-korrektur-2d.md` zeigt Audit 2D (Finanzschulden, Leasing, FFO, KBV-Grenzen). `docs/vergleich-2026-12-korrektur-2c.md` zeigt die Wirkung von Audit 2C (Banken, REITs, Zykliker-Multiples, Konfidenz, Leasing, Schuldenstatus, Steuersatz im WACC), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2b.md` zeigt die Wirkung der DCF-Methodik aus Audit 2B (Grenzsteuersatz, NOPAT-Pfad, Margen-Normalisierung, Stichtag), zerlegt nach Befund. `docs/vergleich-2026-12-korrektur-2a.md` zeigt die Wirkung der Audit-Korrekturen (Zinsaufwand, Vorsteuergewinn, Zinserträge im Endwert, Aktienbasis, SEC-Begrenzung) für alle 15 Fixtures. `docs/vergleich-2026-12.md` enthält den Vorher/Nachher-Vergleich der Methodik-Umstellung vom Dezember 2026. `docs/vergleich-2026-12-endwert.md` zeigt je Schritt die Wirkung der Korrekturen an Wertpapieren, Capex, Überleitung, Endwert und Banken-Rückrechnung.
 
 ```
 public/index.html            Die komplette App (UI + Engine + Damodaran-Snapshot), eine Datei

@@ -117,11 +117,13 @@ test("Piotroski und Altman liefern gültige Werte", () => {
   assert.ok(!run("JPM").metrics.quality.some((m) => m.label.startsWith("Piotroski")));
 });
 
-test("Ford: fehlender Schulden-Tag wird konservativ genähert und markiert", () => {
+test("Ford: fehlende Schulden bleiben unbekannt, Mindest- und Höchstbetrag werden ausgewiesen", () => {
   const r = run("F");
   assert.equal(r.ttm.debtProxy, true);
-  assert.ok(r.ttm.debt > 50e9);
-  assert.ok(r.dataIssues.some((s) => s.includes("Näherung")));
+  // Audit 2D (C1): Die Obergrenze gilt nicht mehr als Schuldenbetrag; bekannt ist nur der Teilbetrag Finance Leases
+  assert.ok(Number.isNaN(r.ttm.debt) && r.ttm.debtStatus === "partial");
+  assert.ok(r.ttm.debtPart > 0 && r.ttm.debtBound > 200e9);
+  assert.ok(r.dataIssues.some((s) => s.includes("Finanzschulden unvollständig")));
   assert.ok(r.rc.risks.some((x) => x.title === "Schuldenangabe unsicher") || r.rc.risks.length === 5);
 });
 
@@ -724,7 +726,9 @@ test("Überleitung: Summe der angewendeten Zeilen ergibt den DCF-Wert je Aktie; 
     for (const x of A.bridgeItems.filter((x) => !x.key.startsWith("pv") && x.key !== "debt")) assert.ok(x.tag && x.end, `${t}: ${x.key} mit Tag und Stichtag`);
     // EV = Börsenwert + Nettoverschuldung + dieselben Ansprüche
     const cE = Engine.claimsOf(r.ttm, A.tM, true);
-    assert.ok(near(r.val.ev, r.val.mcap + r.ttm.netDebt + cE.total, 1));
+    // ohne bekannte Schuldenhöhe gibt es keinen EV (Audit 2D, C1)
+    if (r.ttm.debtKnown) assert.ok(near(r.val.ev, r.val.mcap + r.ttm.netDebt + cE.total, 1));
+    else assert.ok(Number.isNaN(r.val.ev), t);
   }
 });
 
@@ -1041,7 +1045,7 @@ test("Alle 15 Testunternehmen: Analyse läuft, Urteil vorhanden, nicht bewertbar
 });
 
 test("Hauptansicht: wichtigster Vorbehalt nach fester Rangfolge", () => {
-  const RANK = ["blocker", "noTV", "data", "tight", "conflict", "break", "tvShare"];
+  const RANK = ["blocker", "noTV", "data", "tight", "conflict", "break", "tvShare", "debtApprox"];
   const all = ["NVDA", "KO", "HLNE", "TDG", "BRK-B", "INTU", "DECK", "F", "JPM", "O", "INTC", "PLTR", "AAPL", "XOM", "MCD"];
   for (const t of all) {
     const cv = run(t).caveats;

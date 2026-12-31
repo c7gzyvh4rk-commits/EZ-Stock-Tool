@@ -41,7 +41,9 @@ const SYN_DISC = 0.09;
 
 test("Abdeckung: alle DCF-Firmen mit operativer Marge rechnen über den NOPAT-Pfad", () => {
   // Niveau-Typen (Qualität, Wert, Zykliker) und Margen-Typen (Wachstum, zyklisches Wachstum)
-  assert.deepEqual(pathFirms.sort(), ["AAPL", "DECK", "F", "INTC", "INTU", "KO", "MCD", "NVDA", "PLTR", "TDG", "XOM"]);
+  // Audit 2D (C1): F entfällt. Schulden sind nur teilweise bekannt und die Nettokreditaufnahme ist wesentlich (80 % des Cashflows nach
+  // Zinsen), ohne sie ist dieser Cashflow kein FCFE -> kein innerer Wert
+  assert.deepEqual(pathFirms.sort(), ["AAPL", "DECK", "INTC", "INTU", "KO", "MCD", "NVDA", "PLTR", "TDG", "XOM"]);
   for (const t of pathFirms) assert.equal(R[t].val.assumptions.tv.mode, "valueDriver", t);
 });
 
@@ -125,10 +127,11 @@ test("M1: Marge auf Eigenkapitalebene = (Vorsteuer − Zinserträge − at-equit
   assert.ok(near(d({ eqMethod: 0, intInc: 150 }).pretaxMarginTv, 0.2, 1e-12));
 });
 
-test("M1: Firmen auf Eigenkapitalebene (PLTR, F) rechnen mit der Vorsteuer-Marge, der Steuersatz kommt erst im Pfad", () => {
+test("M1: Firmen auf Eigenkapitalebene (PLTR, DECK) rechnen mit der Vorsteuer-Marge, der Steuersatz kommt erst im Pfad", () => {
   const eq = pathFirms.filter((t) => !R[t].val.assumptions.useFcff);
   // DECK kam mit Audit 2C (M9b) dazu: Schulden sind nicht gemeldet, „nicht gefunden“ gilt nicht mehr als 0
-  assert.deepEqual(eq.sort(), ["DECK", "F", "PLTR"]);
+  // F entfällt seit Audit 2D (kein innerer Wert, siehe „Abdeckung“)
+  assert.deepEqual(eq.sort(), ["DECK", "PLTR"]);
   const P = R.PLTR.val.assumptions.path, tt = R.PLTR.ttm;
   assert.equal(P.omLabel, "Vorsteuer-Marge");
   assert.ok(near(P.om0, tt.pretaxMarginTv, 1e-12));
@@ -212,7 +215,7 @@ test("M2: Gegenprobe – der bisherige Umsatz × Cashflow-Marge-Pfad springt bei
 
 test("M2: Niveau-Typen – Jahre 1–5 entsprechen dem bisherigen Cashflow-Pfad (normalisierter Start-Cashflow × Wachstum)", () => {
   const lv = pathFirms.filter((t) => R[t].val.assumptions.path.kind === "level");
-  assert.deepEqual(lv.sort(), ["AAPL", "F", "INTC", "KO", "MCD", "XOM"]);
+  assert.deepEqual(lv.sort(), ["AAPL", "INTC", "KO", "MCD", "XOM"]);
   for (const t of lv) {
     const a = R[t].val.assumptions, ys = a.path.years;
     let f = a.cfNorm;

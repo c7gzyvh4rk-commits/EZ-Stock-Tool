@@ -220,7 +220,8 @@ test("Zinsen Stufe 4: annualisierte Quartalszinsen (TDG ohne operatives Ergebnis
 });
 
 test("T2: Schulden > 5 % des Unternehmenswerts und kein Zinsaufwand -> Datenlücke mit Hinweis und Abzug 1,0", () => {
-  const r = tdgWith((g) => { delete g.OperatingIncomeLoss; delete g.InterestExpenseNonoperating; });
+  // ShortTermBorrowings = 0 ergänzt (Audit 2D): Der Fall prüft den fehlenden Zinsaufwand bei vollständig bekannten Schulden
+  const r = tdgWith((g) => { delete g.OperatingIncomeLoss; delete g.InterestExpenseNonoperating; g.ShortTermBorrowings = { units: { USD: [{ end: "2026-09-30", val: 0, filed: "2026-11-10", form: "10-K" }] } }; });
   assert.equal(r.interestSource.stage, null);
   assert.ok(!Number.isFinite(r.ttm.interest));
   assert.ok(r.ttm.debt > 0.05 * r.val.ev);

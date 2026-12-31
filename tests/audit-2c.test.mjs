@@ -69,7 +69,8 @@ test("Nachkorrektur 2B: nicht positive Cashflows ergeben keine Wachstumsrate (sy
   close(E.amtCagr(100, 200), 2 ** 0.1 - 1, 1e-12);
   for (const [a, b] of [[0, 5], [-3, 5], [5, 0], [5, -3], [-5, -3], [NaN, 5]]) assert.ok(Number.isNaN(E.amtCagr(a, b)), `${a} → ${b}`);
   // Wachstumsfirma mit negativem Start-Cashflow (Capex × 60): Umsatz-CAGR bleibt, Cashflow-CAGR und -Multiplikator entfallen mit Begründung
-  const r = analyze("INTU", { gaap: (g) => { for (const e of g.PaymentsToAcquirePropertyPlantAndEquipment.units.USD) e.val *= 60; } });
+  // ShortTermBorrowings = 0 ergänzt (Audit 2D): Der Fall prüft das Wachstum, nicht die Schuldenlücke
+  const r = analyze("INTU", { gaap: (g) => { g.ShortTermBorrowings = inst(R.INTU.ttm.balanceDate, 0); for (const e of g.PaymentsToAcquirePropertyPlantAndEquipment.units.USD) e.val *= 60; } });
   const im = r.val.implied;
   assert.ok(im.cf0 < 0 && im.cfEnd > 0);
   assert.ok(Number.isNaN(im.cfCagr) && Number.isNaN(im.cfMult));
@@ -133,9 +134,11 @@ test("M3: FFO nach Nareit – Veräußerungsgewinne abgezogen, Wertminderungen a
   const base = { netIncome: 100, da: 80, revenue: 500, sharesDil: 10, ocf: 150 };
   const f = (x) => { const y = E.derive({ ...base, src: {}, ...x }, null); return [y.ffo, y.ffoStatus]; };
   assert.deepEqual(f({}), [180, "approx"]);
-  assert.deepEqual(f({ reGain: 30, reImpair: 12 }), [162, "nareit"]);
-  assert.deepEqual(f({ reGain: -5, reImpair: 0 }), [185, "nareit"]);
-  assert.deepEqual(f({ reImpair: 12 }), [192, "partial"]);
+  // Audit 2D (C3): Die Rechnung bleibt, die Einstufung „nareit“ nicht – allgemeine Abschreibungen und Tags ohne Herkunft belegen
+  // keinen Immobilienbezug, Beteiligungen/Minderheiten sind offen (siehe audit-2d.test.mjs)
+  assert.deepEqual(f({ reGain: 30, reImpair: 12 }), [162, "approx"]);
+  assert.deepEqual(f({ reGain: -5, reImpair: 0 }), [185, "approx"]);
+  assert.deepEqual(f({ reImpair: 12 }), [192, "approx"]);
   assert.deepEqual(f({ prefDiv: 7 }), [173, "approx"], "nach Vorzugsdividenden");
   // O-Fixture enthält die Tags nicht: ausgewiesene Näherung mit Konfidenzabzug
   assert.equal(R.O.ttm.ffoStatus, "approx");
@@ -254,7 +257,8 @@ test("M7: stetige Rampen statt Stufen, Schwellen in CONF und README dokumentiert
 
 test("M7: Spannweite und Endwertanteil wirken; TDG mit −54/+46 % ist nicht mehr „hoch“", () => {
   for (const t of TICKERS.filter((x) => !R[x].blockers.length)) {
-    const r = R[t], v = r.val, g = v.intrinsic || v.relative, w = (g.high - g.low) / 2 / g.mid, part = (k) => (r.confParts.find(([x]) => x === k) || [0, 0])[1];
+    // Audit 2D: Eine genäherte Schuldenlücke senkt den pessimistischen Wert, hat aber einen eigenen Abzug -> Spannweite ohne sie
+    const r = R[t], v = r.val, g = v.intrinsic || v.relative, low = v.intrinsic && v.assumptions.debtGap && v.assumptions.debtGap.accept ? v.assumptions.lowPlain : g.low, w = (g.high - low) / 2 / g.mid, part = (k) => (r.confParts.find(([x]) => x === k) || [0, 0])[1];
     close(r.confInputs.width, w, 1e-12, t);
     assert.ok(Math.abs(part("Spannweite der Szenarien") - E.confRamp(w, E.CONF.width)) < 0.006, t);
     if (v.intrinsic) assert.ok(Math.abs(part("Gewicht des Endwerts") - E.confRamp(v.assumptions.tvShare, E.CONF.tvShare)) < 0.006, t);
@@ -379,17 +383,20 @@ test("M9b: fehlende Schulden-Tags oder fehlender Zinsaufwand sind nie eine Null 
   assert.deepEqual([R.PLTR.ttm.debtLast.end, R.PLTR.ttm.debtLast.val], ["2021-12-31", 0]);
 });
 
-test("M9b: belegte Null nur bei umfassendem Schulden-Tag = 0 zum Bilanzstichtag und ohne widersprechenden Tag", () => {
-  const zero = intuDebt((g, e) => { g.LongTermDebtNoncurrent = inst(e, 0); });
+test("M9b: belegte Null nur bei voller Abdeckung (lang- und kurzfristig) = 0 zum Bilanzstichtag und ohne widersprechenden Tag", () => {
+  // Audit 2D (C1): Der langfristige Teil allein sagt nichts über kurzfristige Schulden
+  assert.equal(intuDebt((g, e) => { g.LongTermDebtNoncurrent = inst(e, 0); }).ttm.debtStatus, "unknown");
+  const zero = intuDebt((g, e) => { g.LongTermDebtNoncurrent = inst(e, 0); g.DebtCurrent = inst(e, 0); });
   assert.equal(zero.ttm.debtStatus, "zero"); assert.ok(zero.ttm.debtKnown); assert.ok(zero.val.assumptions.useFcff);
   assert.ok(!zero.confParts.some(([k]) => k === "Finanzschulden unbekannt"));
+  // ein einzelnes Instrument ist nur ein Mindestbetrag
   const other = intuDebt((g, e) => { g.LongTermDebtNoncurrent = inst(e, 0); g.NotesPayable = inst(e, 3e9); });
-  assert.equal(other.ttm.debtStatus, "reported"); assert.equal(other.ttm.debt, 3e9);
+  assert.equal(other.ttm.debtStatus, "partial"); assert.ok(Number.isNaN(other.ttm.debt)); assert.equal(other.ttm.debtPart, 3e9);
 });
 
 test("M9b: der innere Wert hängt nicht von der Obergrenze der Schulden ab (PLTR)", () => {
   const r = analyze("PLTR", { gaap: (g) => { for (const e of g.Liabilities.units.USD) e.val *= 1.5; } });
-  assert.ok(r.ttm.debt > R.PLTR.ttm.debt);
+  assert.ok(r.ttm.debtBound > R.PLTR.ttm.debtBound); assert.ok(Number.isNaN(r.ttm.debt), "die Obergrenze ist kein Schuldenbetrag (Audit 2D)");
   close(r.val.intrinsic.mid, R.PLTR.val.intrinsic.mid, 1e-12); assert.equal(r.val.verdict.label, R.PLTR.val.verdict.label);
 });
 
