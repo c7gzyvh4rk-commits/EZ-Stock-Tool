@@ -18,7 +18,9 @@ const KEEP = ["Assets", "AssetsCurrent", "Liabilities", "LiabilitiesCurrent", "S
 
 // mode "" = widerspruchsfreie Tags einer Abgrenzung; "gemischt" = jeder Teil und der Gesamtbetrag einzeln mit oder ohne Leasing, dazu der
 // Gesamtbetrag aller Schulden; "widerspruch" = DebtCurrent liegt unter den Teilen, die es laut Definition enthält (beides Audit 2F).
-function worlds(n, seed, mode = "") {
+// eur > 0: Dieser Anteil der Tags (auch Leasing) liegt nur in EUR vor, mit einem anderen Betrag (Audit 2I). Bekannt sind dann nur die Dollar-Tags;
+// der Betrag in EUR darf nirgends eingehen, die belegte Existenz aber auch nicht als 0 oder als „kein Leasing“ enden.
+function worlds(n, seed, mode = "", eur = 0) {
   const rnd = mulberry32(seed), facts = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "KO.json"), "utf8")).facts, src = facts.facts["us-gaap"];
   const fixed = {};
   for (const t of KEEP) if (src[t]) fixed[t] = { units: Object.fromEntries(Object.entries(src[t].units).map(([u, l]) => [u, l.filter((e) => e.end >= "2023")])) };
@@ -50,10 +52,16 @@ function worlds(n, seed, mode = "") {
     if (seen.has(id)) continue; // nur verschiedene Fälle zählen
     seen.add(id); runs++;
     const g = { ...fixed };
-    for (const [t, v] of Object.entries(sel)) g[t] = { units: { USD: [{ end: END, val: v, accn: "x", fy: 2026, fp: "Q3", form: "10-Q", filed: "2026-10-28" }] } };
+    const fremd = {};
+    for (const [t, v] of Object.entries(sel)) {
+      const eu = eur > 0 && rnd() < eur, e = (val) => [{ end: END, val, accn: "x", fy: 2026, fp: "Q3", form: "10-Q", filed: "2026-10-28" }];
+      g[t] = { units: eu ? { EUR: e(v * 2) } : { USD: e(v) } };
+      if (eu) { fremd[t] = v; delete sel[t]; }
+    }
+    if (Object.values(fremd).some((v) => v > 0)) status.fremd = (status.fremd || 0) + 1;
     const t = E.buildFundamentals({ ...facts, facts: { ...facts.facts, "us-gaap": g } }, []).ttm, st = t.debtStatus;
     status[st] = (status[st] || 0) + 1;
-    const fl = ["FinanceLeaseLiability", "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"].some((k) => sel[k] > 0), flagged = t.flGap > 0 || t.flPartial, known = ["reported", "approx"].includes(st);
+    const fl = ["FinanceLeaseLiability", "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"].some((k) => sel[k] > 0 || fremd[k] > 0), flagged = t.flGap > 0 || t.flPartial, known = ["reported", "approx"].includes(st);
     const gapB = Number.isFinite(t.flGapB) ? t.flGapB : t.flGap || 0, x = `${id} → ${st} ${t.debt} flGap ${t.flGap}`;
     if (mode === "widerspruch") {
       // Widerspruch ist nur an den Tags erkennbar, die gemeldet sind: fälliger Teil + bekannte kurzfristige Kredite über DebtCurrent
@@ -65,8 +73,10 @@ function worlds(n, seed, mode = "") {
       if (st === "reported" && t.debt < a + parts - 1) add("DebtCurrent unter den Teilen: Betrag zu niedrig", x);
       if (st === "reported" && parts - sel.DebtCurrent > 0.025 * (a + parts)) add("Widerspruch in DebtCurrent nicht erkannt", x);
       if (known && t.debt > truthFl + 1) add("Doppelzählung", x);
+      if (Object.keys(fremd).length && t.debtNotes.some((z) => /EUR/.test(z))) add("EUR in einer Dollarzeile", x);
       continue;
     }
+    if (st === "zero" && Object.entries(fremd).some(([k, v]) => v > 0 && !/^FinanceLease/.test(k))) add("Null trotz Schulden in Fremdwährung", x);
     if (st === "zero" && truth > 0) add("unbelegte Null", x);
     if (known && t.debt > truthFl + 1) add("Doppelzählung", x);
     if (st === "reported" && t.debt < truth - 1) add("gemeldet, aber zu niedrig", x);
@@ -91,5 +101,12 @@ for (const [mode, what] of [["gemischt", "gemischte Leasing-Abgrenzung"], ["wide
     const w = worlds(N, SEED + 100, mode);
     assert.equal(w.distinct, N);
     if (mode === "widerspruch") assert.ok(w.status.eineZeile > 0, "gleicher Betrag kommt vor");
+    assert.deepEqual(Object.fromEntries(Object.entries(w.bad).map(([k, l]) => [k, [l.length, l[0]]])), {});
+  });
+
+for (const [mode, what] of [["", "eine Abgrenzung"], ["gemischt", "gemischte Leasing-Abgrenzung"], ["widerspruch", "DebtCurrent unter seinen Teilen"]])
+  test(`Schulden (Audit 2I): ${N} Zufallsfälle, 30 % der Tags nur in EUR, ${what}`, () => {
+    const w = worlds(N, SEED + 200, mode, 0.3);
+    assert.equal(w.distinct, N); assert.ok(w.status.fremd > 0.3 * N, `Fremdwährung kommt vor: ${w.status.fremd}`);
     assert.deepEqual(Object.fromEntries(Object.entries(w.bad).map(([k, l]) => [k, [l.length, l[0]]])), {});
   });

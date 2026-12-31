@@ -90,9 +90,12 @@ test("Z1-Nachtrag, Gegenproben: die Teile übersteigen DebtCurrent trotzdem", ()
 test("Z1-Nachtrag: anderer Stichtag oder andere Einheit – Betragsähnlichkeit allein genügt nicht", () => {
   const mit = (units) => debt({ nc: 30, cur: 2, dc: 3 }, (g) => { g.ShortTermBorrowings = { units }; });
   const gleich = mit({ USD: dollar(3 * B) }); is(gleich, "reported", 33); assert.equal(zeile(gleich).length, 1);
-  for (const [was, u] of [["sechs Tage früher", { USD: dollar(3 * B, "2026-09-26") }], ["ein Tag früher", { USD: dollar(3 * B, "2026-10-01") }], ["EUR", { EUR: dollar(3 * B) }]]) {
+  for (const [was, u] of [["sechs Tage früher", { USD: dollar(3 * B, "2026-09-26") }], ["ein Tag früher", { USD: dollar(3 * B, "2026-10-01") }]]) {
     const t = mit(u); is(t, "partial", undefined, was); assert.ok(t.debtPart >= 35 * B - 1, was); assert.equal(zeile(t).length, 0, was);
   }
+  // Nur in EUR gemeldet: Bis Audit 2I galt der Fall als partial mit mindestens 35, weil 3 Mrd. EUR als 3 Mrd. $ addiert wurden. Der Widerspruch
+  // bestand nur zwischen Beträgen verschiedener Währung. DebtCurrent in USD deckt den kurzfristigen Teil laut Definition ab: 30 + 3 = 33.
+  const eur = mit({ EUR: dollar(3 * B) }); is(eur, "reported", 33, "EUR"); assert.equal(zeile(eur).length, 0, "EUR");
   // auch wenn der fällige Teil DebtCurrent schon ergibt
   is(debt({ nc: 30, cur: 3, dc: 3 }, (g) => { g.ShortTermBorrowings = { units: { USD: dollar(3 * B, "2026-09-26") } }; }), "partial");
 });
