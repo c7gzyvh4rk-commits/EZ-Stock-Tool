@@ -39,9 +39,13 @@ function worlds(n, seed, mode = "") {
     const short = mode === "widerspruch" ? Math.round((b + c) * rnd() * 0.95) : NaN;
     if (mode === "widerspruch") { if (!(b > 0 && short > 0)) continue; all.DebtCurrent = short; for (const k of ["LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsCurrent"]) delete all[k]; Object.assign(all, { LongTermDebtNoncurrent: a, LongTermDebtCurrent: b, LongTermDebt: a + b }); }
     const sel = Object.fromEntries(Object.entries(all).filter(() => rnd() < 0.5));
-    // Umklassifizierung (ASC 470-10-45-14): Gesamt-Tag = langfristiger Teil neben einem fälligen Teil, der nur aus Leasing besteht. Diese Regel
-    // ist nicht Gegenstand von Audit 2F; der Fall ist in README „Bekannte Grenzen“ beschrieben und hier ausgenommen.
-    if (mode === "gemischt" && b === 0 && sel.LongTermDebtAndCapitalLeaseObligationsCurrent > 0 && sel.LongTermDebt > 0 && "LongTermDebtNoncurrent" in sel) continue;
+    // Umklassifizierung (ASC 470-10-45-14): Gleicht der Gesamt-Tag dem langfristigen Teil neben einem gemeldeten fälligen Teil, gilt dieser als schon
+    // enthalten. Bei gemischter Leasing-Abgrenzung kann die Gleichheit Zufall sein (fälliger Teil nur Leasing oder so groß wie das langfristige
+    // Leasing). Die Regel ist nicht Gegenstand von Audit 2F; der Fall steht in README „Grenzen“ und ist hier ausgenommen.
+    if (mode === "gemischt") {
+      const v = (...k) => k.map((x) => sel[x]).find((x) => x !== undefined), tt = v("LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities", "LongTermDebt"), nn = v("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations");
+      if (tt > 0 && nn > 0 && Math.abs(tt - nn) <= 0.005 * Math.max(tt, nn) && v("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent") > 0) continue;
+    }
     const id = JSON.stringify([sel, truthFl]);
     if (seen.has(id)) continue; // nur verschiedene Fälle zählen
     seen.add(id); runs++;
