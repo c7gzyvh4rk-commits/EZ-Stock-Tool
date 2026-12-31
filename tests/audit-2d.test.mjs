@@ -50,7 +50,8 @@ const noDebtNumber = (r, n) => {
   for (const k of ["netDebt", "roic", "investedCap"]) assert.ok(Number.isNaN(r.ttm[k]), `${n}: ${k}`);
   assert.ok(Number.isNaN(r.val.ev), n + ": kein EV");
   assert.ok(!r.val.methods.some((m) => ["evebit", "evs"].includes(m.key)), n + ": keine EV-Multiples");
-  assert.ok(r.confParts.some(([k, p]) => /^Finanzschulden un/.test(k) && p >= 0.25), n + ": Konfidenzabzug");
+  // Audit 2E (N4): Sperrt die Lücke den inneren Wert, ist sie der einzige Posten und zählt voll
+  assert.ok(r.confParts.some(([k, p]) => /^Finanzschulden un|^Wesentliche Schuldenlücke/.test(k) && p >= 0.25), n + ": Konfidenzabzug");
 };
 
 // ======================================================================= C1 – Vollständigkeit der Finanzschulden
@@ -295,7 +296,8 @@ test("C3: periodenfremde Bestandteile im TTM bleiben außen vor", () => {
 
 test("C3: Gewinn und Abschreibungen aus derselben Periode – beendeter Gewinn-Tag wird durch den Gewinn der Stammaktionäre ersetzt (O)", () => {
   const r = R.O, T = r.ttm;
-  assert.equal(T.flowEnd.netIncome, "2025-12-31"); assert.equal(T.flowEnd.niCommon, "2026-09-30");
+  // Audit 2E (N2): Der Konzerngewinn endet nicht mehr 2025, sondern wird aus ProfitLoss − Minderheiten übergeleitet
+  assert.equal(T.flowEnd.netIncome, "2026-09-30"); assert.equal(T.flowEnd.niCommon, "2026-09-30");
   // TTM = GJ 2025 + 9M 2026 − 9M 2025 (Rohwerte in Tsd. $)
   close(T.ffo, ((1058590 + 1059663 - 762505) + (2524200 + 1922507 - 1888765)) * 1e3, 1e-9);
   const E1 = "2026-12-31", x = { ...NONE, isTTM: true, da: 80, daRe: 80, reGain: 0, reImpair: 0 };

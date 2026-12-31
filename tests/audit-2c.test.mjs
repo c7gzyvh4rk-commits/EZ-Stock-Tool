@@ -268,12 +268,13 @@ test("M7: Spannweite und Endwertanteil wirken; TDG mit −54/+46 % ist nicht meh
 });
 
 test("M7: Wesentlichkeit statt Anzahl – folgenlose Hinweise ohne Abzug, große Lücken mit vollem Abzug", () => {
-  // PLTR: Schulden unbekannt, aber alle Verbindlichkeiten sind klein gegen den Börsenwert -> kleiner Abzug statt pauschal 1
-  const p = R.PLTR.confParts.find(([k]) => k === "Finanzschulden unbekannt");
-  assert.equal(p[1], 0.25);
+  // PLTR: Schulden unbekannt, aber alle Verbindlichkeiten sind klein gegen den Börsenwert -> kleiner Abzug für die Lücke selbst.
+  // Audit 2E (N4): Der Posten steigt auf 1, weil ohne Schulden auch der Vergleich über EV/Umsatz entfällt; gezählt wird nur der größere.
+  assert.equal(R.PLTR.confInputs.debtPenalty, 0.25);
+  assert.equal(R.PLTR.confParts.find(([k]) => k === "Finanzschulden unbekannt")[1], E.CONF_NO_COMPARE);
   // dieselbe Lücke bei kleinerem Börsenwert wiegt schwerer
-  const cheap = analyze("PLTR", { price: 2 }).confParts.find(([k]) => k === "Finanzschulden unbekannt");
-  assert.ok(cheap[1] > 0.5, String(cheap[1]));
+  const cheap = analyze("PLTR", { price: 2 }).confInputs.debtPenalty;
+  assert.ok(cheap > 0.5, String(cheap));
   // veralteter Anspruch: 0,5 % des Börsenwerts ohne Abzug, 25 % mit vollem Abzug
   const pref = (share) => { const r = analyze("KO", { gaap: (g) => { g.PreferredStockValue = inst("2025-12-31", share * R.KO.val.mcap); } }); return (r.confParts.find(([k]) => /Vorzugsaktien fehlen/.test(k)) || [0, 0])[1]; };
   assert.equal(pref(0.005), 0); assert.equal(pref(0.25), 1);
@@ -377,7 +378,8 @@ test("M9b: fehlende Schulden-Tags oder fehlender Zinsaufwand sind nie eine Null 
     assert.equal(a.useFcff, false, n + ": Eigenkapitalebene"); assert.equal(a.D, 0); assert.notEqual(r.interestSource.kind, "noDebt", n);
     assert.ok(!r.val.methods.some((m) => ["evebit", "evs"].includes(m.key)), n + ": keine EV-Multiples");
     assert.ok(r.caveats.some((c) => c.kind === "data" && /Finanzschulden unbekannt/.test(c.text)), n);
-    assert.ok(r.confParts.some(([k, p]) => k === "Finanzschulden unbekannt" && p >= 0.25), n);
+    // Audit 2E (N4): wesentliche Lücke = einziger Posten mit vollem Abzug
+    assert.ok(r.confParts.some(([k, p]) => /^Finanzschulden unbekannt|^Wesentliche Schuldenlücke/.test(k) && p >= 0.25), n);
   }
   for (const t of ["DECK", "PLTR"]) assert.equal(R[t].ttm.debtStatus, "unknown", t);
   assert.deepEqual([R.PLTR.ttm.debtLast.end, R.PLTR.ttm.debtLast.val], ["2021-12-31", 0]);

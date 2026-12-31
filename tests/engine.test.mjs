@@ -805,6 +805,9 @@ test("Bereits im Cashflow: Zinserträge und at-equity-Ausschüttungen werden aus
   const f = structuredClone(fx("KO").facts);
   const ends = k.years.slice(-4).map((x) => x.end);
   f.facts["us-gaap"].EquityMethodInvestmentDividendsOrDistributions = { units: { USD: ends.map((e) => ({ start: String(+e.slice(0, 4) - 1) + e.slice(4), end: e, val: 1e9, fy: +e.slice(0, 4), fp: "FY", form: "10-K", filed: e.slice(0, 4) + "-12-31" })) } };
+  // Audit 2E (N2): Ausschüttungen auch unterjährig gemeldet, sonst rechnet das DCF mit dem Geschäftsjahr (eigener Test in audit-2e)
+  const tE = k.ttm.end, back = (d) => String(+d.slice(0, 4) - 1) + d.slice(4), y0 = ends[3];
+  for (const [start, end] of [[y0, tE], [back(y0), back(tE)]]) f.facts["us-gaap"].EquityMethodInvestmentDividendsOrDistributions.units.USD.push({ start, end, val: 0.7e9, form: "10-Q", filed: "2026-11-01" });
   const r = runWith("KO", { facts: f });
   assert.ok(r.ttm.eqMethodAdd);
   assert.equal(r.val.assumptions.claims.eqAdd, r.ttm.eqMethod);
