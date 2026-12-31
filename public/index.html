@@ -1169,9 +1169,14 @@ const Engine = (() => {
   //   approx   übrige Fälle mit Abschreibungen
   //   none     Gewinn oder Abschreibungen fehlen für die Periode: kein FFO (der Nettogewinn allein ist keine Näherung)
   const FFO_RE_TAGS = new Set([...FLOW.daRe, "GainsLossesOnSalesOfInvestmentRealEstate", "GainLossOnSaleOfProperties", "GainLossOnSaleOfPropertiesNetOfApplicableIncomeTaxes", "ImpairmentOfRealEstate"]);
+  const FFO_DA_TOL = 0.005; // relative Toleranz: Gebäudeabschreibung deckt den Gesamtbetrag
   function ffoOf(r) {
     const part = (k) => { const ok = flowOk(r, k), tag = r.src && r.src[k] ? r.src[k].tag : null; return { ok, val: ok ? r[k] : NaN, tag, re: ok && FFO_RE_TAGS.has(tag) }; };
-    const daRe = part("daRe"), da = daRe.ok ? daRe : part("da"), gain = part("reGain"), imp = part("reImpair");
+    const daRe = part("daRe"), daAll = part("da"), gain = part("reGain"), imp = part("reImpair");
+    // Die immobilienbezogenen Tags stammen aus Schedule III: Zugang zur kumulierten Abschreibung der Gebäude, ohne die Amortisation
+    // erworbener Mietverträge (nach Nareit Teil der Bereinigung). Sie ersetzen den Gesamtbetrag deshalb nie, sondern belegen seinen
+    // Immobilienbezug, wenn sie ihn decken. Ohne Gesamtbetrag sind sie ein Mindestbetrag.
+    const da = daAll.ok ? { ...daAll, re: daRe.ok && daAll.val > 0 && Math.abs(daRe.val / daAll.val - 1) <= FFO_DA_TOL } : daRe.ok ? { ...daRe, re: false, part: true } : daAll;
     // Gewinn der Stammaktionäre derselben Periode: Endet die Reihe des Nettogewinns früher (Tag gewechselt), gilt der gemeldete
     // Gewinn für Stammaktionäre; sonst gäbe es im TTM Gewinn und Abschreibungen aus verschiedenen Zeiträumen
     const ni = flowOk(r, "netIncome") ? r.netIncomeCommon : flowOk(r, "niCommon") ? r.niCommon : NaN;
@@ -1182,7 +1187,7 @@ const Engine = (() => {
     };
     const missing = [];
     if (!isNum(ni)) missing.push("Gewinn der Stammaktionäre");
-    if (!da.ok) missing.push("Abschreibungen"); else if (!da.re) missing.push("Abschreibungen nur allgemein, nicht nur auf Immobilien");
+    if (!da.ok) missing.push("Abschreibungen"); else if (da.part) missing.push("Abschreibungen nur auf Gebäude, Amortisation erworbener Mietverträge offen"); else if (!da.re) missing.push("Abschreibungen nur allgemein, nicht nur auf Immobilien");
     if (!gain.ok) missing.push("Gewinne/Verluste aus Immobilienverkäufen"); else if (!gain.re) missing.push("Veräußerungsgewinne nur allgemein (Sachanlagen)");
     if (!imp.ok) missing.push("Wertminderungen auf Immobilien"); else if (!imp.re) missing.push("Wertminderungen nur allgemein (langlebige Vermögenswerte)");
     const main = missing.length;
@@ -1193,7 +1198,7 @@ const Engine = (() => {
     r.ffoStatus = !da.ok || !isNum(ni) ? "none" : !missing.length ? "nareit" : (da.re && main <= 1) || (!da.re && reAdj === 2) ? "partial" : "approx";
     r.ffoMissing = missing;
     // Zusammensetzung: FFO verschiedener Jahre sind nur mit denselben Bestandteilen vergleichbar
-    r.ffoComp = [da, gain, imp].map((x) => (!x.ok ? "–" : x.re ? "RE" : "allg")).join("|");
+    r.ffoComp = [da, gain, imp].map((x) => (!x.ok ? "–" : x.part ? "Teil" : x.re ? "RE" : "allg")).join("|");
     r.ffoParts = { da, gain, imp };
     r.ffo = isNum(ni) && da.ok ? ni + da.val - nz(gain.val) + nz(imp.val) : NaN;
   }
@@ -3205,7 +3210,7 @@ const Engine = (() => {
     if (cls.type === "financial" && ttm.prefUsed > 0 && !isNum(ttm.prefDivUsed)) { issues.push("Vorzugsdividenden nicht gefunden – ROE der Stammaktionäre evtl. leicht zu hoch"); pen("Vorzugsdividenden fehlen", confRamp(ttm.prefUsed / val.mcap, CONF.amount)); }
     // FFO-Näherung: betrifft P/FFO direkt, das Dividendenmodell nur über das Startwachstum
     if (cls.type === "reit" && ttm.ffoStatus !== "nareit") pen(ttm.ffoStatus === "none" ? "FFO nicht ermittelbar" : "FFO nur näherungsweise nach Nareit", { partial: 0.125, approx: 0.25, none: 0.5 }[ttm.ffoStatus]);
-    if (cls.type === "reit" && ttm.ffoStatus !== "nareit") issues.push(ttm.ffoStatus === "none" ? "FFO nicht ermittelbar: Abschreibungen für das TTM nicht gemeldet – P/FFO, Ausschüttungsquote und FFO-Wachstum entfallen" : `FFO nur näherungsweise nach Nareit (${ttm.ffoStatus === "partial" ? "teilweise belegt" : "grobe Näherung"}); nicht belegt: ${ttm.ffoMissing.join(", ")}`);
+    if (cls.type === "reit" && ttm.ffoStatus !== "nareit") issues.push(ttm.ffoStatus === "none" ? "FFO nicht ermittelbar: Gewinn oder Abschreibungen für das TTM nicht gemeldet – P/FFO, Ausschüttungsquote und FFO-Wachstum entfallen" : `FFO nur näherungsweise nach Nareit (${ttm.ffoStatus === "partial" ? "teilweise belegt" : "grobe Näherung"}); nicht belegt: ${ttm.ffoMissing.join(", ")}`);
     if (ttm.niAdj) issues.push(`Wertänderungen von Aktienbeteiligungen (${fmtM(ttm.eqGain)} vor Steuern, TTM) aus dem Gewinn herausgerechnet`);
     if (!isNum(ttm.revenue)) { issues.push("Umsatz nicht gefunden"); pen("Umsatz fehlt", 0.5); }
     // Vorsteuergewinn (F2/T2): im TTM oder in den letzten drei Geschäftsjahren durch den Prüfwert ersetzt. Eine Abweichung

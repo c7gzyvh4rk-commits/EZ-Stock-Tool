@@ -259,23 +259,29 @@ test("C3: ohne Abschreibungen gibt es kein FFO (100/30/12 ergibt nicht 82 „nar
 });
 
 test("C3: vollständige Nareit-Daten, gemeldete Nullen, positive und negative Veräußerungsergebnisse", () => {
-  assert.deepEqual(ffo({ ...NONE, daRe: 80, reGain: 30, reImpair: 12 }), [162, "nareit", []]);
-  assert.deepEqual(ffo({ ...NONE, daRe: 80, reGain: 0, reImpair: 0 }).slice(0, 2), [180, "nareit"]);
-  assert.deepEqual(ffo({ ...NONE, daRe: 80, reGain: -5, reImpair: 0 }).slice(0, 2), [185, "nareit"]);
-  assert.equal(ffo({ ...NONE, daRe: 80, da: 90, reGain: 30, reImpair: 12 })[0], 162, "immobilienbezogene Abschreibungen vor allgemeinen");
+  assert.deepEqual(ffo({ ...NONE, da: 80, daRe: 80, reGain: 30, reImpair: 12 }), [162, "nareit", []]);
+  assert.deepEqual(ffo({ ...NONE, da: 80, daRe: 80, reGain: 0, reImpair: 0 }).slice(0, 2), [180, "nareit"]);
+  assert.deepEqual(ffo({ ...NONE, da: 80, daRe: 80, reGain: -5, reImpair: 0 }).slice(0, 2), [185, "nareit"]);
+});
+
+test("C3: Gebäudeabschreibung laut Schedule III ersetzt den Gesamtbetrag nicht (sie enthält keine Amortisation erworbener Mietverträge)", () => {
+  const [v, st, m] = ffo({ ...NONE, da: 90, daRe: 60, reGain: 30, reImpair: 12 });
+  assert.equal(v, 172); assert.equal(st, "partial"); assert.match(m.join(), /nur allgemein/);
+  const [v2, st2, m2] = ffo({ ...NONE, daRe: 60, reGain: 30, reImpair: 12 });
+  assert.equal(v2, 142); assert.equal(st2, "partial"); assert.match(m2.join(), /Mietverträge/);
 });
 
 test("C3: fehlende oder nur allgemeine Bestandteile ergeben keine Nareit-Einstufung", () => {
   assert.deepEqual(ffo({ ...NONE, da: 80, reGain: 30, reImpair: 12 }).slice(0, 2), [162, "partial"], "nur allgemeine Abschreibungen");
-  assert.deepEqual(ffo({ ...NONE, daRe: 80, reImpair: 12 }).slice(0, 2), [192, "partial"], "Gewinne fehlen");
-  assert.deepEqual(ffo({ ...NONE, daRe: 80, reGain: 30 }).slice(0, 2), [150, "partial"], "Wertminderungen fehlen");
-  assert.equal(ffo({ ...NONE, daRe: 80 })[1], "approx"); assert.equal(ffo({ ...NONE, da: 80, reGain: 30 })[1], "approx");
-  assert.equal(ffo({ ...NONE, daRe: 80, reGain: 30, reImpair: 12 }, { reGain: "GainLossOnSaleOfPropertyPlantEquipment" })[1], "partial");
+  assert.deepEqual(ffo({ ...NONE, da: 80, daRe: 80, reImpair: 12 }).slice(0, 2), [192, "partial"], "Gewinne fehlen");
+  assert.deepEqual(ffo({ ...NONE, da: 80, daRe: 80, reGain: 30 }).slice(0, 2), [150, "partial"], "Wertminderungen fehlen");
+  assert.equal(ffo({ ...NONE, da: 80, daRe: 80 })[1], "approx"); assert.equal(ffo({ ...NONE, da: 80, reGain: 30 })[1], "approx");
+  assert.equal(ffo({ ...NONE, da: 80, daRe: 80, reGain: 30, reImpair: 12 }, { reGain: "GainLossOnSaleOfPropertyPlantEquipment" })[1], "partial");
   assert.equal(ffo({ ...NONE, da: 80, reGain: 30, reImpair: 12 }, { reImpair: "ImpairmentOfLongLivedAssetsHeldForUse" })[1], "approx");
 });
 
 test("C3: Beteiligungen, Minderheiten und Kontrollwechsel ungeklärt oder ≠ 0 -> höchstens partial, namentlich genannt", () => {
-  const all = { daRe: 80, reGain: 30, reImpair: 12 };
+  const all = { da: 80, daRe: 80, reGain: 30, reImpair: 12 };
   for (const [x, w] of [[{ ...NONE, eqMethodInc: 3 }, /Beteiligungen/], [{ ...NONE, niNci: 2 }, /Minderheiten/], [{ niNci: 0, ctrlGain: 0 }, /Beteiligungen/], [{ eqMethodInc: 0, ctrlGain: 0 }, /Minderheiten/], [{ eqMethodInc: 0, niNci: 0 }, /Kontrollwechsel/], [{ ...NONE, ctrlGain: 9 }, /Kontrollwechsel/]]) {
     const [v, s, m] = ffo({ ...all, ...x }); assert.equal(v, 162, "Betrag nicht geschätzt"); assert.equal(s, "partial"); assert.match(m.join(), w);
   }
@@ -283,8 +289,8 @@ test("C3: Beteiligungen, Minderheiten und Kontrollwechsel ungeklärt oder ≠ 0 
 
 test("C3: periodenfremde Bestandteile im TTM bleiben außen vor", () => {
   const E1 = "2026-12-31", flowEnd = { da: E1, daRe: E1, reGain: E1, reImpair: "2026-06-30", eqMethodInc: E1, niNci: E1, ctrlGain: E1 };
-  const [v, s] = ffo({ ...NONE, isTTM: true, flowEnd, daRe: 80, reGain: 30, reImpair: 12 }); assert.equal(v, 150); assert.equal(s, "partial");
-  assert.equal(ffo({ ...NONE, isTTM: true, flowEnd: { ...flowEnd, daRe: "2026-06-30" }, daRe: 80, reGain: 30, reImpair: 12 })[1], "none");
+  const [v, s] = ffo({ ...NONE, isTTM: true, flowEnd, da: 80, daRe: 80, reGain: 30, reImpair: 12 }); assert.equal(v, 150); assert.equal(s, "partial");
+  assert.equal(ffo({ ...NONE, isTTM: true, flowEnd: { ...flowEnd, da: "2026-06-30", daRe: "2026-06-30" }, da: 80, daRe: 80, reGain: 30, reImpair: 12 })[1], "none");
 });
 
 test("C3: Gewinn und Abschreibungen aus derselben Periode – beendeter Gewinn-Tag wird durch den Gewinn der Stammaktionäre ersetzt (O)", () => {
@@ -292,10 +298,24 @@ test("C3: Gewinn und Abschreibungen aus derselben Periode – beendeter Gewinn-T
   assert.equal(T.flowEnd.netIncome, "2025-12-31"); assert.equal(T.flowEnd.niCommon, "2026-09-30");
   // TTM = GJ 2025 + 9M 2026 − 9M 2025 (Rohwerte in Tsd. $)
   close(T.ffo, ((1058590 + 1059663 - 762505) + (2524200 + 1922507 - 1888765)) * 1e3, 1e-9);
-  const E1 = "2026-12-31", x = { ...NONE, isTTM: true, daRe: 80, reGain: 0, reImpair: 0 };
-  const fe = { netIncome: "2025-12-31", niCommon: E1, daRe: E1, reGain: E1, reImpair: E1, eqMethodInc: E1, niNci: E1, ctrlGain: E1 };
+  const E1 = "2026-12-31", x = { ...NONE, isTTM: true, da: 80, daRe: 80, reGain: 0, reImpair: 0 };
+  const fe = { netIncome: "2025-12-31", niCommon: E1, da: E1, daRe: E1, reGain: E1, reImpair: E1, eqMethodInc: E1, niNci: E1, ctrlGain: E1 };
   assert.equal(ffo({ ...x, flowEnd: fe, niCommon: 130 })[0], 210);
   const n = ffo({ ...x, flowEnd: { ...fe, niCommon: "2025-12-31" }, niCommon: 130 }); assert.ok(Number.isNaN(n[0])); assert.equal(n[1], "none"); assert.match(n[2].join(), /Gewinn der Stammaktionäre/);
+});
+
+test("C3: O mit ergänzten SEC-Tags – nur neue Tags bis zum Datenstichtag; FFO aus den Rohwerten, höchstens „teilweise nach Nareit“", () => {
+  const o = fx("O"), n = fx("O-ergaenzt"), g = n.facts.facts["us-gaap"], old = o.facts.facts["us-gaap"];
+  const added = Object.keys(g).filter((k) => !old[k]).sort();
+  assert.deepEqual(added, ["GainLossOnSaleOfProperties", "ImpairmentOfRealEstate", "RealEstateAccumulatedDepreciationDepreciationExpense", "SECScheduleIIIRealEstateAccumulatedDepreciationDepreciationExpense"]);
+  for (const k of added) { for (const l of Object.values(g[k].units)) for (const e of l) assert.ok(e.filed <= "2026-12-06", k); delete g[k]; }
+  assert.deepEqual(n, o, "sonst unverändert (Rohwerte, Kurse, Stichtag)");
+  const r = run("O", fx("O-ergaenzt")), T = r.ttm, y = r.years.at(-1);
+  // Rohwerte in Tsd. $: Gewinn + Abschreibungen − Verkaufsgewinne + Wertminderungen
+  close(y.ffo, (1058590 + 2524200 - 177640 + 471335) * 1e3, 1e-9);
+  close(T.ffo, ((1058590 + 1059663 - 762505) + (2524200 + 1922507 - 1888765) - (177640 + 187767 - 110210) + (471335 + 255995 - 315063)) * 1e3, 1e-9);
+  assert.equal(T.ffoStatus, "partial"); assert.match(T.ffoMissing.join(), /Beteiligungen.*Minderheiten/); assert.ok(r.years.every((x) => x.ffoComp === T.ffoComp));
+  assert.ok(r.confParts.some(([k, p]) => /Nareit/.test(k) && Math.abs(p - 0.125) < 0.006));
 });
 
 test("C3: Multiples, Wachstum, Konfidenz und Anzeige folgen dem Status (O)", () => {
