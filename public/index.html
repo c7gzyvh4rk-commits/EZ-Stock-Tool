@@ -490,13 +490,16 @@ const Engine = (() => {
       return { ...e, val: e.val * f, scaled: f };
     });
   }
+  const QUARTERLY_FORM = /^10-Q/;
   function flowSeries(facts, tags, key, shareRefs) {
     const seen = new Set();
     const per = [];
     for (const tag of tags) {
       if (seen.has(tag)) continue; seen.add(tag);
       const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag, STRICT_USD.has(key) ? "USD" : null);
-      const map = durMap(ents, 340, 390);
+      // Geschäftsjahre nur aus Jahresberichten (Audit 2F, Nr. 1): Manche Emittenten (z. B. Amazon) melden im 10-Q (und 10-Q/A) rollierende
+      // 12-Monats-Werte. Sie sind keine Geschäftsjahre und bleiben nur in ents. 10-K/A zählt weiter, die spätere Einreichung hat Vorrang.
+      const map = durMap(ents.filter((e) => !QUARTERLY_FORM.test(e.form || "")), 340, 390);
       if (map.size) per.push({ tag, ents, map });
     }
     let mode = key === "revenue" ? "max" : "prio";
@@ -537,6 +540,30 @@ const Engine = (() => {
     }
     if (!prior) return { val: a.val, end: a.end };
     return { val: a.val + cur.val - prior.val, end: cur.end, tag: a.tag, parts: { fy: a, cur, prior } };
+  }
+  // Umsatz-Tag gewechselt (Audit 2F, Nr. 6): Der Tag des Geschäftsjahres hat keine neueren Quartale, ein anderer Umsatz-Tag schon
+  // (z. B. AbbVie: Jahreswert unter beiden, Quartale nur unter Revenues). Das ganze TTM – Geschäftsjahr, laufender Zeitraum und
+  // Vorjahreszeitraum – kommt dann aus dem Ersatz-Tag, nie gemischt. Bedingungen: beide Tags in USD; in allen gemeinsamen der letzten fünf
+  // Geschäftsjahre (mindestens zwei, darunter das letzte) dieselben Zeiträume und dieselben Beträge (Rundung bis 0,05 %).
+  // Kommen mehrere Ersatz-Tags in Frage und weichen ihre TTM-Werte ab, gilt keiner.
+  const REV_ALT = { tol: 0.0005, years: 5, min: 2 };
+  function revenueAlt(facts, series, fyEnds) {
+    const fyEnd = fyEnds[fyEnds.length - 1], a = getNear(series.map, fyEnd, 10), p = a && series.per.find((x) => x.tag === a.tag);
+    if (!p) return null;
+    const usd = (tag) => unitEntries(facts, tag, "USD").length > 0, near = (x, y) => Math.abs(x - y) <= REV_ALT.tol * Math.max(Math.abs(x), Math.abs(y));
+    const samePeriod = (x, y) => Math.abs(days(x.start, y.start)) <= 5 && Math.abs(days(x.end, y.end)) <= 5;
+    if (!usd(p.tag)) return null;
+    const cand = [];
+    for (const q of series.per) {
+      if (q === p || !usd(q.tag)) continue;
+      const both = fyEnds.slice(-REV_ALT.years).map((e) => ({ e, x: getNear(p.map, e, 10), y: getNear(q.map, e, 10) })).filter((c) => c.x && c.y);
+      if (both.length < REV_ALT.min || both[both.length - 1].e !== fyEnd || !both.every((c) => samePeriod(c.x, c.y) && near(c.x.val, c.y.val))) continue;
+      const fy = both[both.length - 1].y, t = ttmOf({ map: new Map([[fy.end, { ...fy, tag: q.tag }]]), per: [q] }, fyEnd);
+      if (t.parts) cand.push({ ...t, from: p.tag, years: both.length });
+    }
+    if (!cand.length) return null;
+    const end = cand.reduce((m, c) => (c.end > m ? c.end : m), ""), last = cand.filter((c) => c.end === end);
+    return last.every((c) => near(c.val, last[0].val)) ? last[0] : null;
   }
   // Überleitung des Konzerngewinns (Audit 2E, N2): Endet NetIncomeLoss (Gewinn der Aktionäre der Muttergesellschaft, vor
   // Vorzugsdividenden) vor dem TTM-Ende, wird er aus anderen Tags hergeleitet – nie durch einen Tag mit anderer Definition ersetzt:
@@ -634,7 +661,9 @@ const Engine = (() => {
       ni = r.niParent + nz(r.niNci); parts = isNum(r.niNci) ? ["niParent", "niNci"] : ["niParent"];
       basis = isNum(r.niNci) ? "NetIncomeLoss + Minderheitenanteil" : "NetIncomeLoss" + (r.nciUsed > 0 || r.nci > 0 || r.nciTotal > 0 ? " (Minderheitenanteil am Gewinn nicht gemeldet)" : "");
     }
-    const exEqm = tag === PRETAX_EXCL_EQM && isNum(r.eqMethodInc);
+    // Reicht der gemeldete Tag selbst nicht bis zum Periodenende (Tag gewechselt), wird er ersetzt: Der Prüfwert gilt dann inklusive
+    // at-equity-Ergebnis, wie beim anderen Tag, und hängt nicht daran, dass dieses für die Periode gemeldet ist (Audit 2F, Nr. 5).
+    const exEqm = tag === PRETAX_EXCL_EQM && isNum(r.eqMethodInc) && okEnd("pretax");
     parts.push("tax"); if (isNum(r.discOps)) parts.push("discOps"); if (exEqm) parts.push("eqMethodInc");
     const chk = isNum(ni) && isNum(r.tax) && parts.every(okEnd) ? ni - nz(r.discOps) + r.tax - (exEqm ? r.eqMethodInc : 0) : NaN;
     r.pretaxReported = rep;
@@ -903,38 +932,69 @@ const Engine = (() => {
     };
     const debtDates = [...new Set(["ltdTotal", "ltdNonCur", "ltdCur", "debtCur", "stBorrow", "stPart"].flatMap((k) => I[k].per.flatMap((p) => [...p.map.keys()])))].sort();
     const debtAt = (end) => {
-      const p = debtParts(end), { all, tot, nc, cur, dc, st, stKnown, reclass } = p;
+      const p = debtParts(end), { all, tot, nc, cur, st, stKnown, reclass } = p;
       const inst = Math.max(0, ...["notes", "grossDebt", "lineOfCredit"].flatMap((k) => debtTags(k, end).map((x) => x.val)),
         sum(["securedDebt", "unsecuredDebt"].map((k) => { const x = debtPick(k, end); return x ? x.val : 0; })));
       const conflict = [], notes = [];
+      // langfristige Schulden inkl. fälligem Teil: fälliger Teil gemeldet oder aus Gesamtbetrag − langfristigem Teil gleicher Abgrenzung
+      const curV = cur ? cur.val : tot && nc && tot.fl === nc.fl && tot.val >= nc.val ? tot.val - nc.val : NaN;
+      // DebtCurrent umfasst den fälligen Teil und die kurzfristigen Kredite. Liegt er darunter, widersprechen sich die Tags (Audit 2F, Z1):
+      // Es gilt der höhere Betrag, über DEBT_GAP.conflict der gesamten Schulden hinaus ist die Angabe unvollständig.
+      // Ergeben der fällige Teil allein oder mit den einzeln gemeldeten Krediten (Commercial Paper u. a.) bereits DebtCurrent, während ShortTermBorrowings
+      // denselben Betrag wie DebtCurrent trägt, ist das dieselbe Bilanzzeile und kein weiterer Bestandteil (z. B. IBM 2018, McDonald's 2023).
+      const dc0 = p.dc, piecesV = sum(p.pieces.map((x) => x.val));
+      const sameLine = !!(dc0 && st && isNum(curV) && nearRel(st.val, dc0.val, DEBT_GAP.tol) && [curV, curV + piecesV].some((v) => nearRel(v, dc0.val, DEBT_GAP.conflict)));
+      const dcParts = nz(curV) + (sameLine ? piecesV : stKnown);
+      const dcShort = dc0 && dc0.val > 0 && !reclass && dcParts > dc0.val ? dcParts - dc0.val : 0;
+      const dc = dcShort > 0 ? { ...dc0, val: dcParts } : dc0;
+      if (dcShort > DEBT_GAP.conflict * (nz(nc ? nc.val : tot ? tot.val - nz(curV) : NaN) + dcParts)) conflict.push(`${dc0.tag} ${fmtM(dc0.val)} kleiner als die enthaltenen Teile ${fmtM(dcParts)}`);
       const tagsPos = [all, tot, nc, cur, dc, st].filter((x) => x && x.val > 0), anyPos = tagsPos.length > 0 || stKnown > 0 || inst > 0;
       const li0 = instAt("liab", end), li = isNum(li0) ? li0 : instAt("assets", end) - instAt("equityTotal", end), liCur = instAt("liabCur", end);
       const bounds = { liabAll: li, liabCur: liCur };
       let val = NaN, missing = null, gapMax = NaN, comps = [], short = 0;
       const dcOk = dc && (dc.val > 0 || reclass || !((cur && cur.val > 0) || stKnown > 0)); // DebtCurrent = 0 neben positiven Teilen: widersprüchlich, außer bei Umklassifizierung
       if (dc && !dcOk) conflict.push("DebtCurrent 0 neben positiven kurzfristigen Schulden");
-      if (all && (all.val > 0 || !anyPos)) {
-        val = all.val; comps = [{ side: "all", fl: all.fl }];
+      const extra = all && dcShort === 0 && dcOk ? shortExtra(p, end) : null;
+      if (extra) {
+        // Gesamt-Tag = langfristiger + fälliger Teil, kurzfristige Kredite fehlen darin nachweislich (Audit 2F, Nr. 4)
+        val = nc.val + dc.val; comps = [{ side: "nc", fl: nc.fl }, { side: "cur", fl: dc.fl }]; short = dc.val; notes.push(extra.note);
+      } else if (all && (all.val > 0 || !anyPos)) {
+        val = all.val; comps = [{ side: "all", fl: all.fl, tag: all.tag }];
         const part = Math.max(tot ? tot.val : 0, nc ? nc.val : 0, nc && dc ? nc.val + dc.val : 0);
-        if (part > val * (1 + DEBT_GAP.conflict)) { conflict.push(`${all.tag} ${fmtM(all.val)} kleiner als die Summe der Teile ${fmtM(part)}`); val = part; }
+        if (part > val * (1 + DEBT_GAP.conflict)) {
+          // Leasing-Kennzeichen folgen dem Betrag, der tatsächlich verwendet wird (Audit 2F, Z2)
+          comps = tot && part === tot.val ? [{ side: "all", fl: tot.fl }] : nc && dc && part === nc.val + dc.val ? [{ side: "nc", fl: nc.fl }, { side: "cur", fl: dc.fl }] : [{ side: "nc", fl: nc.fl }];
+          conflict.push(`${all.tag} ${fmtM(all.val)} kleiner als die Summe der Teile ${fmtM(part)}`); val = part; }
         short = dc ? dc.val : nz(cur && cur.val) + stKnown;
       } else if (nc || tot) {
-        // langfristige Schulden inkl. fälligem Teil: Summe der Teile, sonst der Gesamt-Tag; widersprechen sie sich, der höhere Betrag
-        const curV = cur ? cur.val : tot && nc && tot.fl === nc.fl && tot.val >= nc.val ? tot.val - nc.val : NaN;
+        // Summe der Teile, sonst der Gesamt-Tag; widersprechen sie sich, der höhere Betrag
+        // Gesamt-Tag inkl. Leasing deckt sich mit der Summe von Teilen, von denen mindestens einer dem Namen nach ohne Leasing ist
+        // (Audit 2F, Z2 a): Das Leasing steckt laut Definition des Gesamt-Tags schon darin. Er ist dann die Basis, nichts wird addiert.
+        const totFl = !!(tot && tot.fl && nc && cur && !(nc.fl && cur.fl) && !reclass && nearRel(tot.val, nc.val + cur.val, DEBT_GAP.tol));
         if (tot && nc && tot.val < nc.val * (1 - DEBT_GAP.conflict) && tot.fl === nc.fl) conflict.push(`${tot.tag} ${fmtM(tot.val)} kleiner als ${nc.tag} ${fmtM(nc.val)}`);
         else if (tot && nc && cur && !reclass && !nearRel(tot.val, nc.val + cur.val, DEBT_GAP.conflict) && (nc.val > 0 || cur.val > 0) && !leaseExplains(tot, nc, cur, end))
           conflict.push(`${tot.tag} ${fmtM(tot.val)} passt nicht zu ${fmtM(nc.val)} + ${fmtM(cur.val)}`);
-        const useTot = !nc || reclass || (!cur && isNum(curV)) || (tot && !(nc.val + nz(cur && cur.val) > 0));
+        const useTot = totFl || !nc || reclass || (!cur && isNum(curV)) || (tot && !(nc.val + nz(cur && cur.val) > 0));
         if (useTot) { val = tot.val; comps = [{ side: "all", fl: tot.fl }]; } else { val = nc.val + nz(curV); comps = [{ side: "nc", fl: nc.fl }, ...(cur ? [{ side: "cur", fl: cur.fl }] : [])]; }
-        if (conflict.length && tot) val = Math.max(val, tot.val);
+        if (conflict.length && tot && tot.val > val) { val = tot.val; comps = [{ side: "all", fl: tot.fl }]; }
         if (reclass) notes.push(`${[cur && cur.val > 0 ? `fälliger Teil ${fmtM(cur.val)}` : "", stKnown > 0 ? `kurzfristige Kredite ${fmtM(stKnown)}` : ""].filter(Boolean).join(" und ")} als langfristig klassifiziert, nicht zusätzlich addiert`);
         const ltCur = isNum(curV) || (!!tot && useTot);
         if (dcOk && reclass) { val = tot.val; comps = [{ side: "all", fl: tot.fl }]; }
-        else if (dcOk && nc) { val = Math.max(nc.val + dc.val, conflict.length ? val : 0); comps = [{ side: "nc", fl: nc.fl }, { side: "cur", fl: dc.fl }]; short = dc.val; }
+        else if (dcOk && nc && !totFl) {
+          if (!(conflict.length && val > nc.val + dc.val)) { val = nc.val + dc.val; comps = [{ side: "nc", fl: nc.fl }, { side: "cur", fl: dc.fl }]; }
+          short = dc.val;
+        }
         else if (dcOk && isNum(curV)) {
-          val += Math.max(0, dc.val - curV); short = dc.val;
+          // Enthält der Gesamt-Tag das Leasing, der fällige Teil aber nicht, steckt das kurzfristige Leasing im Überschuss von DebtCurrent und
+          // zugleich im Gesamt-Tag (Audit 2F, Z2 b): Es wird vorher abgezogen. Ohne Leasingangabe ist der Überschuss nicht zuzuordnen.
+          const over = Math.max(0, dc.val - curV), twice = tot.fl && !(cur && cur.fl) && !!cur && dc.fl;
+          const flc = twice && over > 0 ? flShort(end) : 0;
+          if (isNum(flc)) val += Math.max(0, over - flc);
+          else { missing = "st"; gapMax = over; }
+          short = dc.val;
           // DebtCurrent ersetzt den fälligen Teil (Audit 2E, N1): kurz- und langfristige Seite mit ihrem jeweiligen Leasing-Umfang führen
-          if (dc.val >= curV) comps = [{ side: "nc", fl: tot.fl }, { side: "cur", fl: dc.fl }];
+          // Umgekehrt (Gesamt-Tag ohne, fälliger Teil mit Leasing) kürzt sich das kurzfristige Leasing in der Differenz heraus und fehlt ganz.
+          if (dc.val >= curV) comps = [{ side: "nc", fl: tot.fl }, { side: "cur", fl: dc.fl && !(!tot.fl && !!cur && cur.fl) }];
         }
         else if (dcOk) { // Überschneidung von DebtCurrent und fälligem Teil unbekannt
           missing = "st"; gapMax = dc.val;
@@ -950,7 +1010,7 @@ const Engine = (() => {
       } else if (dc || cur || st || p.pieces.length) { val = dcOk ? Math.max(dc.val, nz(cur && cur.val) + stKnown) : nz(cur && cur.val) + stKnown; missing = "lt"; comps = [{ side: "cur", fl: dcOk ? dc.fl : !!(cur && cur.fl) }]; short = val; }
       // einzelne Instrumente über der umfassend gemeldeten Schuld: dort fehlt etwas (z. B. Bruttobetrag deutlich höher)
       if (inst > 0 && !(val >= inst * (1 - DEBT_GAP.gross))) { if (isNum(val) && missing !== "lt") conflict.push(`einzelne Schulden-Tags (${fmtM(inst)}) über dem Gesamtbetrag ${fmtM(val)}`); if (missing === "lt" || !isNum(val)) val = inst + stKnown; else val = inst; }
-      const base = { ...bounds, short, comps, conflict, notes, inst, parts: p };
+      const base = { ...bounds, short, comps, conflict, notes, inst, parts: p, extra: extra ? extra.note : null };
       if (!(val > 0)) return anyPos || missing || !isNum(val) ? { ...base, val: NaN, known: false, status: "unknown", part: 0 } : { ...base, val: 0, known: true, status: "zero" };
       if (conflict.length || !(nc || tot || all) || missing === "lt") return { ...base, val: NaN, known: false, status: "partial", part: val };
       if (!missing) return { ...base, val, known: true, status: "reported" };
@@ -966,6 +1026,40 @@ const Engine = (() => {
       const known = what === "st" ? (reclass ? 0 : stKnown) : short;
       const P0 = top ? Math.max(0, top.val - known) : NaN;
       return { ...base, val, known: true, status: "approx", gap: { missing, P: isNum(P0) ? (isNum(B) ? Math.min(P0, B) : P0) : B, B, src: top ? { ...top, kind: "history" } : { kind: "bound" }, last: lastAny, short, gross: inst } };
+    };
+    // kurzfristiger Teil des Finance Leasings am Stichtag: gemeldet oder Gesamtbetrag − langfristiger Teil, sonst unbekannt (NaN)
+    const flShort = (end) => {
+      const c = getNear(I.flCur.map, end, 10), t = getNear(I.flTotal.map, end, 10), n = getNear(I.flNc.map, end, 10);
+      return c ? c.val : t && n ? Math.max(0, t.val - n.val) : t && t.val === 0 ? 0 : NaN;
+    };
+    // Bestand an Commercial Paper am Stichtag, fortgeschrieben: Anfangsbestand + Ausgabe − Rückzahlung (Audit 2F, Nr. 4). Nur mit vollständig
+    // gemeldeter Überleitung desselben Instruments: Bestand am Tag vor Beginn der Flüsse, Ausgabe und Rückzahlung über genau denselben
+    // Zeitraum bis zum Stichtag. Fehlt etwas, gibt es keinen Wert; ein nicht gemeldeter Fluss ist nie 0.
+    const cpRoll = (end) => {
+      const pick = (tag, dur) => { const m = new Map(); for (const e of unitEntries(facts, tag, "USD")) if (isNum(e.val) && !!e.start === dur) { const k = dur ? e.start + "|" + e.end : e.end, o = m.get(k); if (!o || e.filed > o.filed) m.set(k, e); } return m; };
+      const bal = pick("CommercialPaper", false), inn = pick("ProceedsFromIssuanceOfCommercialPaper", true), out = pick("RepaymentsOfCommercialPaper", true), res = [];
+      for (const [k, i] of inn) {
+        const o = out.get(k), b0 = bal.get(isoAdd(i.start, -1));
+        if (i.end !== end || !o || !b0 || i.val < 0 || o.val < 0) continue;
+        res.push({ val: b0.val + i.val - o.val, b0, i, o });
+      }
+      return res;
+    };
+    // Kurzfristige Kredite, die im Gesamt-Tag fehlen (Audit 2F, Nr. 4): Der Gesamt-Tag entspricht genau dem lang- und dem fälligen Teil, und
+    // DebtCurrent liegt darüber. Der Überschuss zählt nur, wenn er nach Abzug des kurzfristigen Finance Leasings durch einen gemeldeten Bestand
+    // (Vorrang) oder durch cpRoll bestätigt ist. Sonst bleibt es beim Widerspruch. Das Kennzeichen reclass zählt hier nicht: Ein Gesamt-Tag
+    // aus lang- und fälligem Teil widerlegt, dass der fällige Teil schon im langfristigen steckt.
+    const EXTRA_TOL = 0.02; // Rundung, bezogen auf den Überschuss
+    const shortExtra = ({ all, nc, cur, dc, st, pieces, stKnown }, end) => {
+      if (!(all && nc && cur && dc) || !(cur.val > 0) || !(all.val > 0) || !nearRel(all.val, nc.val + cur.val, DEBT_GAP.tol)) return null;
+      const over = dc.val - cur.val, lease = cur.fl ? 0 : nz(flShort(end)), want = over - lease, ok = (v) => v > 0 && Math.abs(v - want) <= EXTRA_TOL * over;
+      if (!(over > 0) || !(want > 0)) return null;
+      const head = `${dc.tag} enthält ${fmtM(want)} kurzfristige Kredite, die in ${all.tag} fehlen`;
+      if (st || pieces.length) return ok(stKnown) ? { note: `${head} (gemeldet: ${[st && st.tag, ...pieces.map((x) => x.tag)].filter(Boolean).join(", ")} ${fmtM(stKnown)})` } : null;
+      const at = getNear(I.debtCur.map, end, 10), rolls = at ? cpRoll(at.end) : [];
+      if (!rolls.length || !rolls.every((x) => ok(x.val))) return null;
+      const x = rolls[0];
+      return { note: `${head} (Commercial Paper fortgeschrieben: Bestand ${x.b0.end} ${fmtM(x.b0.val)} + Ausgabe ${fmtM(x.i.val)} − Rückzahlung ${fmtM(x.o.val)}, ${x.i.start} bis ${x.i.end})` };
     };
     // Unterschied zwischen Gesamt-Tag und Teilen durch unterschiedliche Leasing-Abgrenzung erklärbar?
     const leaseExplains = (tot, nc, cur, end) => { const f = leaseRaw("fl", end); return f.status === "ok" && (tot.fl !== nc.fl || tot.fl !== cur.fl) && Math.abs(tot.val - nc.val - cur.val) <= 1.02 * f.val; };
@@ -987,10 +1081,18 @@ const Engine = (() => {
       // Nur ein Teil gemeldet: Er ist ein Mindestbetrag, der fehlende Teil wird beziffert, aber nicht addiert
       const miss = fl.partial ? flMissing(d, fl.missing, end) : null;
       const lack = () => ({ ...miss, why: `${fl.missing === "cur" ? "kurzfristiger" : "langfristiger"} Teil nicht gemeldet`, partial: true });
+      // Höchstbetrag, wenn zusätzlich zum gemeldeten Teil ein weiterer fehlt
+      const lackToo = () => (miss ? { gap: fl.val + nz(miss.gap), gapB: fl.val + miss.gapB, gapKind: miss.gapKind, partial: true } : {});
+      const { all, tot, nc, cur, dc } = d.parts;
+      // Gesamtschuld laut Bezeichnung ohne Leasing, aber gleich der Summe von Teilen mit Leasing (Audit 2F, Z2 a): Definition und Summe
+      // widersprechen sich, nichts wird addiert, der Höchstbetrag wird ausgewiesen (wie unten bei tot).
+      if (all && !all.fl && d.comps.length === 1 && d.comps[0].tag === all.tag) {
+        const sides = [nc && dc && [nc, dc], nc && cur && d.parts.stKnown >= 0 && [nc, cur]].filter(Boolean).find(([a, b]) => (a.fl || b.fl) && nearRel(all.val, a.val + b.val + (b === cur ? d.parts.stKnown : 0), DEBT_GAP.tol));
+        if (sides) return { add: 0, incl: true, gap: fl.val, ...lackToo(), why: `${all.tag} (laut Definition ohne Leasing) entspricht der Summe aus ${sides[0].tag} und ${sides[1].tag}` };
+      }
       if (!inAny) return { add: fl.val, incl: false, gap: 0, ...(miss ? lack() : {}) };
-      const { tot, nc, cur } = d.parts;
       if (tot && !tot.fl && nc && cur && nc.fl !== cur.fl && nearRel(tot.val, nc.val + cur.val, DEBT_GAP.tol))
-        return { add: 0, incl: true, gap: fl.val, why: `${tot.tag} (laut Definition ohne Leasing) entspricht der Summe aus ${nc.tag} und ${cur.tag}` };
+        return { add: 0, incl: true, gap: fl.val, ...lackToo(), why: `${tot.tag} (laut Definition ohne Leasing) entspricht der Summe aus ${nc.tag} und ${cur.tag}` };
       const need = inC ? "nc" : "cur"; // dieser Teil steckt noch nicht in den Schulden-Tags
       if (miss) return fl.missing === need ? { add: 0, incl: true, ...lack() } : { add: fl.val, incl: true, gap: 0, side: need };
       const c0 = getNear(I.flCur.map, fl.end, 10), n0 = getNear(I.flNc.map, fl.end, 10);
@@ -1103,7 +1205,7 @@ const Engine = (() => {
       const d = debtAt(instEnd);
       r.lease = leaseAt(instEnd);
       const f = flSplit(d, r.lease.fl, instEnd);
-      r.debtKnown = d.known; r.debtStatus = d.status; r.debtNotes = d.notes; r.debtConflict = d.conflict;
+      r.debtKnown = d.known; r.debtStatus = d.status; r.debtNotes = d.notes; r.debtExtra = d.extra || null; r.debtConflict = d.conflict;
       r.debtInclFl = f.incl; r.flAdded = d.known ? f.add : 0; r.flGap = f.gap; r.flGapB = isNum(f.gapB) ? f.gapB : f.gap; r.flGapKind = f.gapKind || null; r.flPartial = !!f.partial; r.flGapWhy = f.why || "";
       r.debt = d.known ? d.val + r.flAdded : NaN;
       r.debtGap = d.gap || null; r.debtShort = d.short;
@@ -1129,9 +1231,12 @@ const Engine = (() => {
     // (Quartal fehlt, Tag gewechselt), ist sie periodenfremd (Audit 2E, N2): Sie steht nicht im TTM, sondern in ttm.stale, und jede
     // Berechnung, die sie braucht, wechselt vollständig auf das letzte Geschäftsjahr (basesOf).
     const ttmFlows = {}, ttmFlowEnds = {}, tt = {}, stale = {};
+    let revAlt = null;
     for (const k of Object.keys(FLOW)) {
       if (PER_SHARE[k]) continue;
-      const t = tt[k] = ttmOf(F[k], lastFy);
+      let t = ttmOf(F[k], lastFy);
+      if (k === "revenue" && !t.parts) { const x = revenueAlt(facts, F.revenue, fyEnds); if (x) { t = x; revAlt = x; } }
+      tt[k] = t;
       ttmFlows[k] = t.val; ttmFlowEnds[k] = t.end;
     }
     const ttmEnd = ["revenue", "netIncome", "ocf"].reduce((m, k) => (tt[k].end && tt[k].end > m ? tt[k].end : m), lastFy);
@@ -1159,6 +1264,7 @@ const Engine = (() => {
     ttm.flowEnd = ttmFlowEnds;
     ttm.flowCmp = flowCmp;
     ttm.sharesDilNew = !!(q && q.end > lastFy) && q.end; // Quartalswert statt Rückfall auf das Geschäftsjahr
+    if (revAlt) { ttm.revAlt = { tag: revAlt.tag, from: revAlt.from, years: revAlt.years, val: revAlt.val, end: revAlt.end }; ttm.src.revenue = { tag: revAlt.tag, end: revAlt.end, status: "ok" }; }
     if (niBridge) { ttm.niBridge = niBridge; ttm.src.netIncome = { tag: niBridge.tag, end: niBridge.end, status: "ok", how: niBridge.how }; }
     // Vorsteuergewinn prüfen (F2/T2), danach Zinsaufwand nach fester Quellenreihenfolge (F1); beides vor derive()
     for (const y of years) checkPretax(y, null);
@@ -1452,6 +1558,17 @@ const Engine = (() => {
   }
 
   // ---------------------------------------------------------------- Kurse
+  // Monatsbalken (Audit 2F, Z3): t bezeichnet den Monat (Historie, Beta, Multiples), obs den Beobachtungszeitpunkt des Schlusskurses.
+  // Yahoo versieht abgeschlossene Monatsbalken nur mit dem Monatsanfang; der Tag des Kurses ist dann unbekannt (dated = false).
+  // Mehrere Beobachtungen desselben Monats werden zusammengeführt, Kurs und obs stammen aus der jüngsten mit gültigem Kurs.
+  const monthEnd = (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - 1; };
+  const isMonthStart = (t) => { const d = new Date(t); return d.getUTCDate() === 1 && d.getUTCHours() < 13; };
+  // Ersatzkurs: letzter Monatsschluss statt eines aktuellen Kurses. latest = spätestmöglicher Zeitpunkt der Beobachtung.
+  function barPrice(monthly) {
+    const b = monthly[monthly.length - 1];
+    if (!b) return { price: NaN, priceTime: null, priceKind: "none", priceObs: null };
+    return { price: b.close, priceTime: b.dated ? b.obs : null, priceKind: "bar", priceObs: { dated: b.dated, latest: b.dated ? b.obs : monthEnd(b.t), month: new Date(b.t).toISOString().slice(0, 7) } };
+  }
   function parseYahoo(j) {
     const r = j && j.chart && j.chart.result && j.chart.result[0];
     if (!r || !r.timestamp) return null;
@@ -1460,7 +1577,7 @@ const Engine = (() => {
     const monthly = [];
     r.timestamp.forEach((t, i) => {
       if (!isNum(q.close[i])) return;
-      const bar = { t: t * 1000, close: q.close[i], adj: isNum(adj[i]) ? adj[i] : q.close[i], high: isNum(q.high && q.high[i]) ? q.high[i] : q.close[i] };
+      const bar = { t: t * 1000, close: q.close[i], adj: isNum(adj[i]) ? adj[i] : q.close[i], high: isNum(q.high && q.high[i]) ? q.high[i] : q.close[i], obs: t * 1000, dated: !isMonthStart(t * 1000) };
       const prev = monthly[monthly.length - 1];
       // Yahoo hängt oft einen Live-Punkt im laufenden Monat an: mit dem Monatsbalken zusammenführen
       if (prev && monthKey(prev.t) === monthKey(bar.t)) { bar.t = prev.t; bar.high = Math.max(prev.high, bar.high); monthly[monthly.length - 1] = bar; }
@@ -1472,9 +1589,9 @@ const Engine = (() => {
     const m = r.meta || {};
     return {
       source: "Yahoo Finance",
-      price: isNum(m.regularMarketPrice) ? m.regularMarketPrice : (monthly.length ? monthly[monthly.length - 1].close : NaN),
-      priceTime: m.regularMarketTime ? m.regularMarketTime * 1000 : null,
-      currency: m.currency || "USD",
+      // Die Marktzeit der Quelle gehört nur zum aktuellen Kurs, nie zum Ersatzkurs aus einem Monatsbalken
+      ...(isNum(m.regularMarketPrice) ? { price: m.regularMarketPrice, priceTime: m.regularMarketTime ? m.regularMarketTime * 1000 : null, priceKind: "market", priceObs: null } : barPrice(monthly)),
+      currency: m.currency || null, // nicht gemeldet ist nicht dasselbe wie USD (Audit 2F, Z4)
       high52: isNum(m.fiftyTwoWeekHigh) ? m.fiftyTwoWeekHigh : NaN,
       monthly, splits, splitsKnown: true,
     };
@@ -1486,10 +1603,50 @@ const Engine = (() => {
     for (const l of lines) {
       const [d, , h, , c] = l.split(",");
       const close = parseFloat(c), high = parseFloat(h);
-      if (isNum(close)) monthly.push({ t: tms(d.slice(0, 7) + "-01"), close, adj: close, high: isNum(high) ? high : close });
+      if (isNum(close)) monthly.push({ t: tms(d.slice(0, 7) + "-01"), close, adj: close, high: isNum(high) ? high : close, obs: tms(d), dated: isNum(tms(d)) && !/-01$/.test(d) });
     }
     if (!monthly.length) return null;
-    return { source: "Stooq", price: monthly[monthly.length - 1].close, priceTime: null, currency: "USD", high52: NaN, monthly, splits: [], splitsKnown: false };
+    return { source: "Stooq", ...barPrice(monthly), currency: null, high52: NaN, monthly, splits: [], splitsKnown: false };
+  }
+  // Alter eines Ersatzkurses (Audit 2F, Z3): Veraltet ist er, wenn selbst der spätestmögliche Zeitpunkt der Beobachtung mehr als
+  // PRICE_MAX_AGE_DAYS vor dem Abruf liegt. Wochenende und Feiertage überbrücken an US-Börsen üblicherweise höchstens 4–5 Tage; das Doppelte
+  // lässt Reserve und trifft nur eindeutige Fälle. Dokumentierte, empirisch nicht validierte Setzung. Die 45 Tage in priceAt ordnen nur
+  // historische Kurse einem Stichtag zu und sind etwas anderes.
+  const PRICE_MAX_AGE_DAYS = 10;
+  function priceStatus(prices, now) {
+    if (!prices || prices.priceKind !== "bar" || !prices.priceObs) return { kind: prices ? prices.priceKind || "market" : "none", stale: false, label: null };
+    const o = prices.priceObs, latest = Math.min(o.latest, now), age = (now - latest) / DAY;
+    const label = o.dated ? `Monatskurs vom ${fmtD(new Date(o.latest).toISOString().slice(0, 10))}` : `Monatskurs ${o.month.slice(5)}/${o.month.slice(0, 4)}`;
+    return { kind: "bar", stale: age > PRICE_MAX_AGE_DAYS, age, label };
+  }
+  // Währung des Kurses und ihre Herkunft (Audit 2F, Z4). Fehlt die Angabe der Quelle, belegt die Notierung an einer US-Börse laut SEC den
+  // Handel in USD (abgeleitet, mit Hinweis und Abzug); sonst ist die Währung unbekannt.
+  function priceCurrency(prices, submissions, ticker) {
+    if (prices && prices.currency) return { cur: prices.currency, src: "source" };
+    const ex = (submissions && submissions.exchanges) || [], tk = (submissions && submissions.tickers) || [], norm = (s) => String(s || "").toUpperCase().replace(/\./g, "-");
+    const i = tk.findIndex((x) => norm(x) === norm(ticker)), list = i >= 0 ? [ex[i]] : ex;
+    return list.some((x) => /^(Nasdaq|NYSE|CBOE)/i.test(x || "")) ? { cur: "USD", src: "exchange", exchange: list.find((x) => /^(Nasdaq|NYSE|CBOE)/i.test(x || "")) } : { cur: null, src: "unknown" };
+  }
+  // Emittenten, die das Tool nicht unterstützt (Audit 2F, Nr. 9): klare Meldung statt einer Rechnung mit falscher Währung oder ohne
+  // ADR-Verhältnis. Maßgeblich sind Rechnungslegung, der jüngste Jahresbericht und die Währung der jüngsten Bilanz und des jüngsten Gewinns;
+  // einzelne Angaben in Fremdwährung oder ein früherer 20-F sperren nicht.
+  function unsupportedIssuer(facts, submissions) {
+    const ns = (facts && facts.facts) || {}, g = ns["us-gaap"];
+    const limit = "Das Tool unterstützt nur Unternehmen mit US-GAAP-Berichten (10-K/10-Q) in US-Dollar.";
+    if (!g || !Object.keys(g).length) return `${ns["ifrs-full"] ? "Das Unternehmen berichtet nach IFRS" : "Bei der SEC liegen keine US-GAAP-Daten vor"}. ${limit}`;
+    const rc = submissions && submissions.filings && submissions.filings.recent;
+    let ann = null;
+    if (rc && Array.isArray(rc.form)) rc.form.forEach((form, i) => { if (/^(10-K|20-F|40-F)/.test(form) && !/^(20|40)-?FR/.test(form) && (!ann || (rc.filingDate[i] || "") > ann.filed)) ann = { form, filed: rc.filingDate[i] || "" }; });
+    if (ann && /^(20|40)-F/.test(ann.form)) return `Der jüngste Jahresbericht ist ein ${ann.form.slice(0, 4)} (ausländischer Emittent). ADR-Verhältnis und Berichtswährung sind darin nicht verlässlich auswertbar. ${limit}`;
+    const latestCur = (tags) => {
+      let end = "", cur = new Set();
+      for (const t of tags) for (const [u, l] of Object.entries((g[t] && g[t].units) || {})) if (/^[A-Z]{3}$/.test(u)) for (const e of l) {
+        if (e.end > end) { end = e.end; cur = new Set([u]); } else if (e.end === end) cur.add(u);
+      }
+      return cur;
+    };
+    for (const cur of [latestCur(["Assets"]), latestCur(["NetIncomeLoss", "ProfitLoss"])]) if (cur.size && !cur.has("USD")) return `Das Unternehmen berichtet in ${[...cur].join("/")}. Eine Währungsumrechnung gibt es nicht. ${limit}`;
+    return null;
   }
   function parseFred(csv) {
     if (!csv) return NaN;
@@ -1598,7 +1755,7 @@ const Engine = (() => {
       const lev = ttm.equity > 0 ? ttm.assets / ttm.equity : Infinity;
       const s = sicI.sic;
       if (/Bank/.test(indName) || dep > 0.2 || (s >= 6020 && s <= 6099)) finSub = { kind: "bank", label: "Bank", balance: true };
-      else if (/Insurance|Reinsurance/.test(indName) || insR > 0.2 || (s >= 6300 && s <= 6411)) finSub = { kind: "insurer", label: "Versicherer", balance: true };
+      else if (/^(Insurance|Reinsurance)/.test(indName) || insR > 0.2 || (s >= 6300 && s <= 6411)) finSub = { kind: "insurer", label: "Versicherer", balance: true };
       else if (lev >= 3) finSub = /Brokerage/.test(indName) || s === 6211
         ? { kind: "broker", label: "Broker / Investmentbank (bilanzintensiv)", balance: true }
         : { kind: "lender", label: "Finanzierer (bilanzintensiv)", balance: true };
@@ -2753,6 +2910,9 @@ const Engine = (() => {
       // ersatzweise aus den Multiples. Der historische Wert bleibt mit Stichtag, Alter und bekannten Veränderungen sichtbar.
       const F = assumptions.fyBasis;
       verdict = { code: 0, label: "Nicht belastbar bewertbar", unreliable: true, basis: "none", fyLock: true, sub: `${intrinsic ? "Innerer Wert" : "DCF"} nur zum ${fmtD(F.end)} berechenbar. ${F.change.reason}.`, intrinsic: vI, relative: vR };
+    } else if (ctx.priceLock) {
+      // Ersatzkurs veraltet oder Währung unbekannt (Audit 2F): Der Kurs trägt keinen Vergleich, weder mit dem inneren Wert noch mit den Multiples
+      verdict = { code: 0, label: "Kein aktuelles Urteil", unreliable: true, basis: "none", priceLock: true, sub: ctx.priceLock, intrinsic: null, relative: null };
     } else {
       const prim = vI || vR;
       if (prim) {
@@ -2996,7 +3156,8 @@ const Engine = (() => {
     // Bewertung / Erwartungen
     // Reverse-DCF: verglichen mit der Annahme des eigenen Modells (gleicher Horizont), nicht mit Vergangenheitswachstum
     // Ein überholter Geschäftsjahreswert trägt keine Aussage zu Erwartungen, Risiken oder Chancen
-    const fyLock = !!(val.verdict && val.verdict.fyLock), im = fyLock ? null : val.implied, ownValue = val.intrinsic && !fyLock;
+    // Ebenso wenig ein veralteter Kurs oder einer in unbekannter Währung
+    const pxLock = !!ctx.priceLock, fyLock = pxLock || !!(val.verdict && val.verdict.fyLock), im = fyLock ? null : val.implied, ownValue = val.intrinsic && !fyLock;
     let impDir = 0;
     if (im && isNum(im.cagr) && isNum(im.ref)) {
       const gap = im.cagr - im.ref;
@@ -3033,7 +3194,7 @@ const Engine = (() => {
       else if (vd.code <= -1 && !(dup && impDir === -1)) r(3, "Kurs über fairer Spanne", `${what} ${fmtUsd(rg.mid)} → ${fmtP(vd.upside)} bis dorthin.`);
     }
     const NI = B.earn.r.netIncome, peNow = NI > 0 ? mc(B.earn) / NI : NaN;
-    const pePct = pctRank(val.hist.slice(-10).map((h) => h.pe), peNow);
+    const pePct = pxLock ? NaN : pctRank(val.hist.slice(-10).map((h) => h.pe), peNow);
     if (pePct >= 0.9) r(2, "Bewertung am oberen Rand der eigenen Historie", `Das KGV liegt über ${Math.round(pePct * 100)} % der Werte der letzten 10 Jahre${per(B.earn)}.`);
     if (pePct <= 0.15 && !cyc) c(2, "Bewertung am unteren Rand der eigenen Historie", `Das KGV liegt unter ${Math.round((1 - pePct) * 100)} % der Werte der letzten 10 Jahre${per(B.earn)}.`);
     // Zyklus
@@ -3396,7 +3557,12 @@ const Engine = (() => {
     return o;
   }
 
-  function analyze({ ticker, facts, submissions, prices, bench, rf, damo, settings }) {
+  // now: Zeitpunkt des Kursabrufs (ms); nur für das Alter eines Ersatzkurses
+  function analyze({ ticker, facts, submissions, prices, bench, rf, damo, settings, now = Date.now() }) {
+    const unsupported = unsupportedIssuer(facts, submissions);
+    if (unsupported) throw new Error(unsupported);
+    const pxCur = priceCurrency(prices, submissions, ticker), pxStat = priceStatus(prices, now);
+    if (prices && pxCur.cur && pxCur.cur !== "USD") throw new Error(`Der Kurs liegt in ${pxCur.cur} vor, die Finanzdaten in USD. Eine Währungsumrechnung gibt es nicht.`);
     const splits = prices && prices.splitsKnown ? prices.splits : null;
     const fund = buildFundamentals(facts, splits);
     const { years, ttm } = fund;
@@ -3440,6 +3606,10 @@ const Engine = (() => {
     const filings = filingStatus(submissions, ttm.end);
     const newerReport = filings && filings.staleCache ? filings.periodic.reportDate : newerInFacts(facts, ttm.end, years[years.length - 1].end); // jüngere Einreichung ohne Zahlen
     const ctx = { years, ttm, cls, newerReport, price, priceDate, shares, rf: rfUse, mkt, sicI, damo: damo || null, settings: settings || {}, industry, blockers };
+    // Kein aktuelles Urteil ohne aktuellen, vergleichbaren Kurs (Audit 2F, Z3/Z4). Der innere Wert bleibt sichtbar.
+    const pxWhy = [pxStat.stale ? `Es liegt kein aktueller Kurs vor, nur ein ${pxStat.label}, mindestens ${nf(0).format(Math.floor(pxStat.age))} Tage alt (Grenze ${PRICE_MAX_AGE_DAYS} Tage)` : "",
+      prices && !pxCur.cur ? "Die Währung des Kurses ist nicht gemeldet und nicht über eine US-Börse belegt" : ""].filter(Boolean);
+    if (pxWhy.length) ctx.priceLock = pxWhy.join(". ") + ".";
     let val = valuation(ctx);
     // Schuldenlücke (Audit 2D, C1): unwesentlich -> Näherung, das pessimistische Szenario rechnet mit Schulden + P; sonst unvollständig
     let debtGap = null, nka = null;
@@ -3498,6 +3668,8 @@ const Engine = (() => {
     if (ttm.stInvStale) gap(`Wertpapiere seit ${ttm.stInvStale.since} nicht mehr als Standard-Tag gemeldet (zuletzt ${fmtM(ttm.stInvStale.lastVal)}) – Nettoverschuldung vermutlich zu hoch`);
     // Periodenbasis (Audit 2E): übergeleiteter Gewinn und Stromgrößen ohne neuere Quartale
     if (ttm.niBridge) issues.push(`Nettogewinn im TTM übergeleitet, weil NetIncomeLoss nur bis ${fmtD(lastY.end)} gemeldet ist: ${ttm.niBridge.how} (${ttm.niBridge.tag}) = ${fmtM(ttm.niBridge.val)}`);
+    if (ttm.debtExtra) issues.push(`Finanzschulden: ${ttm.debtExtra}`);
+    if (ttm.revAlt) issues.push(`Umsatz im TTM vollständig aus dem Tag ${ttm.revAlt.tag} (${fmtM(ttm.revAlt.val)}), weil ${ttm.revAlt.from} keine neueren Quartale hat; beide Tags stimmen in ${ttm.revAlt.years} Geschäftsjahren überein`);
     const staleUsed = [...new Set(Object.values(val.bases).flatMap((b) => b.stale))].filter((k) => k !== "balance");
     if (staleUsed.length) issues.push(`Neuere Quartale fehlen für ${staleText(staleUsed)} – alle Berechnungen, die das brauchen, stehen vollständig auf dem Geschäftsjahr bis ${fmtD(lastY.end)}, die übrigen auf dem TTM bis ${fmtD(ttm.end)}`);
     // fehlt die neueste Einreichung ganz, zählt das schon als Geschäftsjahresbasis (je Lücke ein Abzug)
@@ -3519,6 +3691,8 @@ const Engine = (() => {
       issues.push(`Finance Leases ${fmtM(ttm.flGap)}: Zuordnung zu den Schulden-Tags nicht eindeutig (${ttm.flGapWhy}), nicht addiert – Schulden höchstens um diesen Betrag zu niedrig`);
       pen("Finance Leases nicht eindeutig zugeordnet", confRamp(ttm.flGap / val.mcap, CONF.amount));
     }
+    if (pxStat.kind === "bar") issues.push(`Kein aktueller Kurs von ${prices.source}: verwendet wird der ${pxStat.label}${pxStat.stale ? " (veraltet)" : ""}`);
+    if (prices && pxCur.src === "exchange") { issues.push(`Kurswährung nicht gemeldet, aus der Notierung an der ${pxCur.exchange} als USD abgeleitet`); pen("Kurswährung abgeleitet", CONF.input.pretax); }
     if (!prices) { issues.push("keine Kursdaten"); pen("keine Kursdaten", 1); }
     else if (!prices.splitsKnown) { issues.push("Split-Historie heuristisch ermittelt"); pen("Split-Historie heuristisch", 0.25); }
     if (!isNum(rf)) { issues.push("risikofreier Zins: Standardwert 4,25 %"); pen("risikofreier Zins geschätzt", 0.5); }
@@ -3693,6 +3867,7 @@ const Engine = (() => {
     let conf = Math.max(0, Math.round((3 - confParts.reduce((a, [, p]) => a + p, 0)) * 100) / 100);
     if (debtLock) { conf = 0; confParts.splice(0, confParts.length, ["Wesentliche Schuldenlücke (kein innerer Wert)", 3]); }
     if (blockers.length) { conf = 0; confParts.splice(0, confParts.length, ["Blocker (keine belastbare Bewertung)", 3]); }
+    else if (ctx.priceLock) { conf = 0; confParts.splice(0, confParts.length, ["Kein aktueller Kurs in bestätigter Währung (kein Urteil)", 3]); }
     const confidence = conf >= CONF.high ? "hoch" : conf >= CONF.medium ? "mittel" : "niedrig";
     issues.unshift(...capexIssues, ...sepIssues);
 
@@ -3701,6 +3876,7 @@ const Engine = (() => {
     const caveats = [];
     const vdc = val.verdict;
     if (blockers.length) caveats.push({ kind: "blocker", label: "Keine belastbare Bewertung", text: blockers.join(" ") });
+    if (!blockers.length && ctx.priceLock) caveats.push({ kind: "price", label: "Kein aktueller Kurs", text: ctx.priceLock });
     const noTv = fcfRelevant && A.warn.find((w) => w.code === "noTV");
     if (!blockers.length && noTv) caveats.push({ kind: "noTV", label: "Kein Endwert, kein DCF", text: noTv.text });
     // Audit 2E: Schuldensperre und Geschäftsjahresbasis stehen vor den übrigen Datenlücken
@@ -3720,7 +3896,7 @@ const Engine = (() => {
     return {
       ticker, name: (submissions && submissions.name) || facts.entityName, sic: sicI.sic, sicDesc: submissions && submissions.sicDescription,
       exchange: submissions && submissions.exchanges && submissions.exchanges[0], fiscalYearEnd: submissions && submissions.fiscalYearEnd,
-      price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, shares, sharesDate: fund.sharesNowDate, sharesBasic: fund.sharesNow, shareBasis,
+      price, priceTime: prices && prices.priceTime, priceSource: prices && prices.source, priceLabel: pxStat.label, priceCurrency: pxCur, priceLock: ctx.priceLock || null, shares, sharesDate: fund.sharesNowDate, sharesBasic: fund.sharesNow, shareBasis,
       interestSource: { ...intSrc, text: interestSourceText(intSrc), val: ttm.interest, reported: ttm.interestReported }, pretaxSource: ttm.pretaxSrc,
       years, ttm, cls, val, metrics: mets, rc, mkt, rf: rfUse, rfFound: isNum(rf), dataIssues: issues, caveats, confidence, confParts, confScore: conf, confInputs: { width, tvShare: A.tvShare, spread, divergence: dv, debtBound: dBound, debtPenalty: debtBase, relGaps, debtLock }, spread, prices, filings,
       tagsUsed: fund.tagsUsed, industry, blockers, damo: damo ? { erp: damo.erp, leases: damo.leases && { asOf: damo.leases.asOf, fetched: damo.leases.fetched, source: damo.leases.source }, betas: damo.betas && { asOf: damo.betas.asOf, fetched: damo.betas.fetched, source: damo.betas.source, warnings: damo.betas.warnings }, map: damo.map && { asOf: damo.map.asOf, source: damo.map.source }, sources: damo.sources } : null,
@@ -3730,7 +3906,7 @@ const Engine = (() => {
   return {
     ffoOf, FFO_RE_TAGS, basesOf, dcfRecord, newerInFacts, changeOf, interimChange, FY_CHANGE, netIncomeBridge, staleText, fyLabel, CONF_NO_VALUE, CONF_NO_COMPARE, analyze, assessDebtGap, assessNka, netBorrowing, DEBT_GAP, buildFundamentals, derive, classify, valuation, filingStatus, metrics, piotroski, altman, dcfFcf, dcfRevenue, dcfNopat, residualIncome, debtRangeText, ffoNote, CONF, confRamp, RI_PERSIST, RI_YEARS, PB_LIMITS, PB_TOL, pbStatus, solveImpliedRe, fadeAt, targetMargin, MARGIN_REVERSION, solve, amtCagr, parseYahoo, parseStooq, parseFred,
     pvFlows, rateAt, industryFor, costOfCapital, G_TERMINAL, claimsOf, interestSourceText, shareBasisOf, shareInstruments, SHARE_KIND_TEXT, checkPretax, interestChain, tsmIncrement,
-    marketStats, ttmOf, flowSeries, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
+    marketStats, ttmOf, flowSeries, revenueAlt, priceStatus, priceCurrency, unsupportedIssuer, PRICE_MAX_AGE_DAYS, sicInfo, priceAt, fmtP, fmtM, fmtUsd, quantile, cagr, isNum, splitFactorAfter,
   };
 })();
 </script>
@@ -3894,7 +4070,7 @@ const Engine = (() => {
       ]);
       if (!prices) throw new Error("Keine Kursdaten verfügbar (Yahoo und Stooq nicht erreichbar).");
       setStep("calc", "Analyse", "run");
-      window.__inputs = { ticker, facts, submissions: subs, prices, bench, rf };
+      window.__inputs = { ticker, facts, submissions: subs, prices, bench, rf, now: Date.now() };
       const res = Engine.analyze({ ...window.__inputs, damo: DAMO, settings: loadSettings() });
       setStep("calc", "Analyse", "ok");
       window.__last = res;
@@ -4157,7 +4333,7 @@ const Engine = (() => {
     const INAME = { dcf: "DCF", dcfRev: "DCF", pbJust: "Residualgewinn", ddm: "Dividendenmodell" };
     const intrName = [...new Set(v.methods.filter((m) => m.kind === "intrinsic").map((m) => INAME[m.key]))].join(" + ");
     const tile = (title, g, isPrim, note) => g ? `<div class="vtile${isPrim ? " primary" : ""}"><div class="vt-h">${title}</div><div class="vt-v">${fmtUsd(g.mid)}</div>
-        <div class="vt-s">${fmtUsd(g.low)} – ${fmtUsd(g.high)} ${vd && vd.fyLock ? "" : ` · <span style="color:var(${vd && vd.unreliable ? "--text-secondary" : g.mid >= res.price ? "--good-text" : "--critical-text"})">${g.mid >= res.price ? "+" : ""}${fmtP(g.mid / res.price - 1)}</span>`}</div>${note ? `<div class="vt-s">${note}</div>` : ""}${vd && vd.unreliable ? `<div class="vt-s">${vd.fyLock ? "nur Kontext, kein Urteil" : "nur rechnerisch – nicht belastbar (siehe Urteil)"}</div>` : ""}</div>`
+        <div class="vt-s">${fmtUsd(g.low)} – ${fmtUsd(g.high)} ${(vd && vd.fyLock) || res.priceLock ? "" : ` · <span style="color:var(${vd && vd.unreliable ? "--text-secondary" : g.mid >= res.price ? "--good-text" : "--critical-text"})">${g.mid >= res.price ? "+" : ""}${fmtP(g.mid / res.price - 1)}</span>`}</div>${note ? `<div class="vt-s">${note}</div>` : ""}${vd && vd.unreliable ? `<div class="vt-s">${vd.fyLock || vd.priceLock ? "nur Kontext, kein Urteil" : "nur rechnerisch – nicht belastbar (siehe Urteil)"}</div>` : ""}</div>`
       : `<div class="vtile"><div class="vt-h">${title}</div><div class="vt-v">–</div><div class="vt-s">${title.startsWith("Innerer") && v.assumptions.dcfInvalid ? esc(v.assumptions.dcfInvalid) : isNum(v.assumptions.dcfDropped) && title.startsWith("Innerer") ? "DCF ≤ 0: Nettoschulden übersteigen den Barwert" + (res.ttm.debtProxy ? " (Schulden geschätzt)" : "") : !(res.shares > 0) ? "Aktienanzahl fehlt" : "nicht anwendbar"}</div></div>`;
     const sens = v.sens;
     const cell = (x, cls = "") => `<td class="${cls}">${isNum(x) ? (x > 0 ? fmtUsd(x) : "&lt; 0") : "n. d."}</td>`;
@@ -4241,7 +4417,7 @@ const Engine = (() => {
       ...(P ? [["Steuersatz im DCF", `Jahre 1–5: ${fmtP(P.tax0)} (effektiv, ${perLbl}); Jahre 6–10 linear auf ${fmtP(P.taxT, 0)}; Endwert: ${tMTxt}`]] : []),
       ...(A.hypo ? [["Hypothetisches Szenario", `${esc(A.hypo.text)}: ${fmtUsd(A.hypo.low)} / ${fmtUsd(A.hypo.mid)} / ${fmtUsd(A.hypo.high)} je Aktie (pessimistisch / Basis / optimistisch). Kein innerer Wert und kein Urteil.`]] : []),
       ...(FB ? [["Periodenbasis", `<b>${esc(FB.text)}</b>`]] : []),
-      ...(A.dcfBase || FB ? [["Bewertungsstichtag", `${FB ? "Geschäftsjahresende" : "TTM-Ende"} ${dmy(VD.date)} (Bilanz ${dmy(VD.balanceDate)}); Kurs vom ${dmy(VD.priceDate)}${stubTxt}. Abzinsung nachschüssig: Der Cashflow von Jahr 1 fällt 12 Monate nach dem Stichtag an. Der Wert wird nicht auf das Kursdatum fortgeschrieben, weil Mittelzu- und -abflüsse seit dem Stichtag (Cashflow, Dividenden, Rückkäufe) erst mit der nächsten Einreichung bekannt sind.`]] : []),
+      ...(A.dcfBase || FB ? [["Bewertungsstichtag", `${FB ? "Geschäftsjahresende" : "TTM-Ende"} ${dmy(VD.date)} (Bilanz ${dmy(VD.balanceDate)}); ${res.priceLabel ? esc(res.priceLabel) : `Kurs vom ${dmy(VD.priceDate)}`}${stubTxt}. Abzinsung nachschüssig: Der Cashflow von Jahr 1 fällt 12 Monate nach dem Stichtag an. Der Wert wird nicht auf das Kursdatum fortgeschrieben, weil Mittelzu- und -abflüsse seit dem Stichtag (Cashflow, Dividenden, Rückkäufe) erst mit der nächsten Einreichung bekannt sind.`]] : []),
     ];
     const ccNotes = [
       ...A.warn.map((w) => `${w.sev >= 2 ? "⚠ " : ""}${esc(w.text)}`),
@@ -4357,13 +4533,14 @@ const Engine = (() => {
         <div class="price">
           <div class="big">${fmtUsd(res.price)}</div>
           <div class="sub">Börsenwert ${fmtM(v.mcap)}${res.cls.type === "financial" ? "" : " · EV " + (isNum(v.ev) ? (res.ttm.debtStatus === "approx" ? "≈ " : "") + fmtM(v.ev) : "nicht bestimmbar (Schulden " + (res.ttm.debtStatus === "partial" ? "unvollständig" : "unbekannt") + ")")}</div>
-          <div class="sub">${esc(res.priceSource || "")}${res.priceTime ? " · " + new Date(res.priceTime).toLocaleString("de-DE") : ""}</div>
+          <div class="sub">${esc(res.priceSource || "")}${res.priceLabel ? " · " + esc(res.priceLabel) + (res.priceLock ? " (veraltet oder Währung unbekannt)" : "") : res.priceTime ? " · " + new Date(res.priceTime).toLocaleString("de-DE") : ""}</div>
         </div>
       </div>
       <div class="vmain">
         <div class="vlabel" title="${esc(BAND_TIP)}"><span class="vicon" style="background:var(${vColor});color:${vIconFg}" aria-hidden="true">${vIcon}</span>${esc(vd ? vd.label : "Keine Bewertung möglich")}${vd && vd.dist && !vd.unreliable ? `<span class="vpos">${esc(vd.dist.short)}</span>` : ""}</div>
         ${vd && vd.dist && !vd.unreliable ? `<div class="vdist">${esc(vd.dist.text)}</div>` : ""}
         ${vd && vd.fyLock && v.intrinsic ? `<div class="vdist">${esc(`Historischer Wert zum ${v.assumptions.fyBasis.end.split("-").reverse().join(".")}${isNum(v.assumptions.fyBasis.ageMonths) ? ` (${nf(0).format(v.assumptions.fyBasis.ageMonths)} Monate alt)` : ""}: ${fmtUsd(v.intrinsic.mid)}, Spanne ${fmtUsd(v.intrinsic.low)}–${fmtUsd(v.intrinsic.high)}`)}</div>` : ""}
+        ${vd && vd.priceLock && v.intrinsic ? `<div class="vdist">${esc(`Innerer Wert ${fmtUsd(v.intrinsic.mid)}, Spanne ${fmtUsd(v.intrinsic.low)}–${fmtUsd(v.intrinsic.high)} (ohne Vergleich mit dem Kurs)`)}</div>` : ""}
         ${!vd ? '<div class="vsub">Zu wenige anwendbare Methoden.</div>' : ""}
         ${impShort ? `<div class="vimp">${impShort}</div>` : ""}
         ${cavHtml}

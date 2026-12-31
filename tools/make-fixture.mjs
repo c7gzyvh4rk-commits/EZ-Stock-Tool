@@ -22,6 +22,12 @@
 //   --out <datei>      Ergebnis in eine eigene Datei schreiben (genau ein Ticker); die ursprüngliche Fixture bleibt unverändert
 // Der Abruf bei der SEC verlangt hier ein gesetztes SEC_UA. Beispiel (Realty Income, FFO-Bestandteile):
 //   node tools/make-fixture.mjs --add-tags --only ImpairmentOfRealEstate,... --out tests/fixtures/O-ergaenzt.json O
+//
+//   node tools/make-fixture.mjs --reduce <ordner> [--since 2016-06-01] TICKER ...
+//
+// erzeugt reduzierte Regressionsfälle unter tests/fixtures/faelle/ aus vorher gespeicherten Rohdaten
+// (<ordner>/<TICKER>.json mit facts, submissions, yahoo; <ordner>/_meta.json mit dem Abrufzeitpunkt now). Kein Abruf.
+// Übernommen werden nur Tags, die die Engine liest, und nur Einträge ab --since.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -113,6 +119,23 @@ async function cikFor(t) {
 }
 
 const argv = process.argv.slice(2);
+if (argv[0] === "--reduce") {
+  const dir = argv[1], si = argv.indexOf("--since"), since = si > 0 ? argv[si + 1] : "2016-06-01", now = JSON.parse(fs.readFileSync(path.join(dir, "_meta.json"), "utf8")).now;
+  const engineTags = new Set((engine.match(/"[A-Z][A-Za-z0-9]{3,}"/g) || []).map((s) => s.slice(1, -1)));
+  fs.mkdirSync(path.join(outDir, "faelle"), { recursive: true });
+  for (const t of argv.slice(2).filter((a, i) => !a.startsWith("--") && argv[i + 1] !== "--since")) {
+    const src = JSON.parse(fs.readFileSync(path.join(dir, `${t}.json`), "utf8")), facts = trimFacts(src.facts);
+    for (const ns of Object.values(facts.facts)) for (const [tag, v] of Object.entries(ns)) {
+      if (ns === facts.facts["us-gaap"] && !engineTags.has(tag)) { delete ns[tag]; continue; }
+      for (const [u, l] of Object.entries(v.units)) { const keep = l.filter((e) => e.end >= since); if (keep.length) v.units[u] = keep; else delete v.units[u]; }
+      if (!Object.keys(v.units).length) delete ns[tag];
+    }
+    const p = path.join(outDir, "faelle", `${t}.json`);
+    fs.writeFileSync(p, JSON.stringify({ ticker: t, now, facts, submissions: trimSubmissions(src.submissions), yahoo: src.yahoo }));
+    console.log(`${t}: ${(fs.statSync(p).size / 1024).toFixed(0)} KB`);
+  }
+  process.exit();
+}
 if (argv[0] === "--add-tags") {
   const fi = argv.indexOf("--from"), fromDir = fi > 0 ? argv[fi + 1] : null;
   const optOf = (k) => { const i = argv.indexOf(k); return i > 0 ? argv[i + 1] : null; };
