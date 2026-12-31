@@ -404,12 +404,15 @@ const Engine = (() => {
   const SBA_UNIT = { optOut: "shares", optEx: "shares", rsuNv: "shares", optOutK: "USD/shares", optExK: "USD/shares", sbcUc: "USD" };
   const PER_SHARE = { eps: -1, dps: -1, sharesDil: 1, sharesOut: 1, sharesBasic: 1, sharesIncrSbc: 1, sharesIncrConv: 1, sharesIncrConvPref: 1, sharesIncrOther: 1, optOut: 1, optEx: 1, rsuNv: 1, optOutK: -1, optExK: -1 };
 
-  function unitEntries(facts, tag, strictUnit) {
+  // Einheit, in der unitEntries einen Tag liest
+  function unitOf(facts, tag, strictUnit) {
     const f = facts && facts.facts && facts.facts["us-gaap"] && facts.facts["us-gaap"][tag];
-    if (!f || !f.units) return [];
-    if (strictUnit) return f.units[strictUnit] || [];
-    const k = ["USD", "USD/shares", "shares"].find((k) => f.units[k]) || Object.keys(f.units)[0];
-    return f.units[k] || [];
+    if (!f || !f.units) return null;
+    return strictUnit || ["USD", "USD/shares", "shares"].find((k) => f.units[k]) || Object.keys(f.units)[0] || null;
+  }
+  function unitEntries(facts, tag, strictUnit) {
+    const k = unitOf(facts, tag, strictUnit);
+    return k ? facts.facts["us-gaap"][tag].units[k] || [] : [];
   }
   function nearKey(map, end, tol = 10) {
     if (map.has(end)) return end;
@@ -513,7 +516,7 @@ const Engine = (() => {
     const per = [];
     for (const tag of tags) {
       const ents = shareRefs ? fixShareScale(unitEntries(facts, tag), shareRefs) : unitEntries(facts, tag, strictUnit);
-      const map = instMap(ents); if (map.size) per.push({ tag, map });
+      const map = instMap(ents); if (map.size) per.push({ tag, map, unit: unitOf(facts, tag, strictUnit) });
     }
     return { map: merge(per, "prio"), per };
   }
@@ -909,7 +912,7 @@ const Engine = (() => {
     // Verbindlichkeiten ohne Operating Leases). Beide dienen nur Anzeige und Konfidenz, nie FCFF, WACC, EV oder Renditen.
     const DEBT_KEYS = ["debtAll", "ltdTotal", "ltdNonCur", "ltdCur", "debtCur", "stBorrow", "stPart", "notes", "grossDebt", "securedDebt", "unsecuredDebt", "lineOfCredit"];
     // jeder Tag einzeln (nicht über merge verdeckt); positive Angabe vor 0
-    const debtTags = (k, end) => I[k].per.map((p) => { const v = getNear(p.map, end, 10); return v ? { tag: p.tag, val: v.val, fl: debtTagHasLease(p.tag) && v.val > 0 } : null; }).filter(Boolean);
+    const debtTags = (k, end) => I[k].per.map((p) => { const v = getNear(p.map, end, 10); return v ? { tag: p.tag, val: v.val, end: v.end, unit: p.unit, fl: debtTagHasLease(p.tag) && v.val > 0 } : null; }).filter(Boolean);
     const debtPick = (k, end) => { const l = debtTags(k, end); return l.find((x) => x.val > 0) || l[0] || null; };
     const nearRel = (a, b, tol) => Math.abs(a - b) <= tol * Math.max(Math.abs(a), Math.abs(b));
     // Bausteine am Stichtag. reclass: Der langfristige Teil entspricht bereits dem Gesamtbetrag inkl. fälligem Teil, obwohl ein
@@ -940,11 +943,16 @@ const Engine = (() => {
       const curV = cur ? cur.val : tot && nc && tot.fl === nc.fl && tot.val >= nc.val ? tot.val - nc.val : NaN;
       // DebtCurrent umfasst den fälligen Teil und die kurzfristigen Kredite. Liegt er darunter, widersprechen sich die Tags (Audit 2F, Z1):
       // Es gilt der höhere Betrag, über DEBT_GAP.conflict der gesamten Schulden hinaus ist die Angabe unvollständig.
-      // Ergeben der fällige Teil allein oder mit den einzeln gemeldeten Krediten (Commercial Paper u. a.) bereits DebtCurrent, während ShortTermBorrowings
-      // denselben Betrag wie DebtCurrent trägt, ist das dieselbe Bilanzzeile und kein weiterer Bestandteil (z. B. IBM 2018, McDonald's 2023).
+      // Trägt ShortTermBorrowings denselben Betrag wie DebtCurrent (bis DEBT_GAP.conflict, z. B. gerundet), gilt es als dieselbe Bilanzzeile und nicht als
+      // weiterer Bestandteil (z. B. IBM 2018, PepsiCo, Johnson & Johnson). Heuristische Annahme, nicht aus den Tags beweisbar; sie setzt denselben
+      // tatsächlichen Stichtag (die Suche erlaubt ±10 Tage) und dieselbe Einheit voraus. Sonst zählen beide als Teile.
       const dc0 = p.dc, piecesV = sum(p.pieces.map((x) => x.val));
-      const sameLine = !!(dc0 && st && isNum(curV) && nearRel(st.val, dc0.val, DEBT_GAP.tol) && [curV, curV + piecesV].some((v) => nearRel(v, dc0.val, DEBT_GAP.conflict)));
-      const dcParts = nz(curV) + (sameLine ? piecesV : stKnown);
+      const sameLine = !!(dc0 && st && dc0.val > 0 && st.val > 0 && st.end === dc0.end && st.unit === dc0.unit && nearRel(st.val, dc0.val, DEBT_GAP.conflict));
+      const dcParts = sameLine ? Math.max(nz(curV) + piecesV, st.val) : nz(curV) + stKnown;
+      if (sameLine && curV > 0 && !reclass) {
+        const mio = (v) => `$${nf(v < 1e8 ? 2 : 0).format(v / 1e6)} Mio.`;
+        notes.push(`${st.tag} ${mio(st.val)} und ${dc0.tag} ${mio(dc0.val)} (beide ${fmtD(dc0.end)}) als dieselbe Bilanzzeile gewertet (Abweichung ${nf(2).format((100 * Math.abs(st.val - dc0.val)) / Math.max(st.val, dc0.val))} %, Annahme bis ${nf(0).format(100 * DEBT_GAP.conflict)} %)`);
+      }
       const dcShort = dc0 && dc0.val > 0 && !reclass && dcParts > dc0.val ? dcParts - dc0.val : 0;
       const dc = dcShort > 0 ? { ...dc0, val: dcParts } : dc0;
       if (dcShort > DEBT_GAP.conflict * (nz(nc ? nc.val : tot ? tot.val - nz(curV) : NaN) + dcParts)) conflict.push(`${dc0.tag} ${fmtM(dc0.val)} kleiner als die enthaltenen Teile ${fmtM(dcParts)}`);

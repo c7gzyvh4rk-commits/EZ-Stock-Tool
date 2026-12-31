@@ -57,11 +57,13 @@ function worlds(n, seed, mode = "") {
     const gapB = Number.isFinite(t.flGapB) ? t.flGapB : t.flGap || 0, x = `${id} → ${st} ${t.debt} flGap ${t.flGap}`;
     if (mode === "widerspruch") {
       // Widerspruch ist nur an den Tags erkennbar, die gemeldet sind: fälliger Teil + bekannte kurzfristige Kredite über DebtCurrent
-      const kn = Math.max(sel.ShortTermBorrowings || 0, (sel.CommercialPaper || 0) + (sel.OtherShortTermBorrowings || 0)), parts = (sel.LongTermDebtCurrent || 0) + kn;
       if (!(sel.DebtCurrent > 0) || !(sel.LongTermDebtCurrent > 0) || !("LongTermDebtNoncurrent" in sel)) continue;
-      const sameLine = sel.ShortTermBorrowings > 0 && Math.abs(sel.ShortTermBorrowings - sel.DebtCurrent) <= 0.02 * sel.DebtCurrent;
-      if (st === "reported" && !sameLine && t.debt < a + parts - 1) add("DebtCurrent unter den Teilen: Betrag zu niedrig", x);
-      if (st === "reported" && !sameLine && parts - sel.DebtCurrent > 0.025 * (a + parts)) add("Widerspruch in DebtCurrent nicht erkannt", x);
+      // ShortTermBorrowings bis 2 % neben DebtCurrent gilt als dieselbe Zeile (Annahme, Nachtrag zu Z1): kein weiterer Bestandteil, aber Mindestbetrag
+      const stb = sel.ShortTermBorrowings || 0, einzeln = (sel.CommercialPaper || 0) + (sel.OtherShortTermBorrowings || 0), sameLine = stb > 0 && Math.abs(stb - sel.DebtCurrent) <= 0.02 * Math.max(stb, sel.DebtCurrent);
+      const parts = sameLine ? Math.max(sel.LongTermDebtCurrent + einzeln, stb) : sel.LongTermDebtCurrent + Math.max(stb, einzeln);
+      if (sameLine) status.eineZeile = (status.eineZeile || 0) + 1;
+      if (st === "reported" && t.debt < a + parts - 1) add("DebtCurrent unter den Teilen: Betrag zu niedrig", x);
+      if (st === "reported" && parts - sel.DebtCurrent > 0.025 * (a + parts)) add("Widerspruch in DebtCurrent nicht erkannt", x);
       if (known && t.debt > truthFl + 1) add("Doppelzählung", x);
       continue;
     }
@@ -88,5 +90,6 @@ for (const [mode, what] of [["gemischt", "gemischte Leasing-Abgrenzung"], ["wide
   test(`Schulden (Audit 2F): ${N} Zufallsfälle, ${what}`, () => {
     const w = worlds(N, SEED + 100, mode);
     assert.equal(w.distinct, N);
+    if (mode === "widerspruch") assert.ok(w.status.eineZeile > 0, "gleicher Betrag kommt vor");
     assert.deepEqual(Object.fromEntries(Object.entries(w.bad).map(([k, l]) => [k, [l.length, l[0]]])), {});
   });

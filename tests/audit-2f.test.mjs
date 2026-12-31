@@ -67,13 +67,50 @@ const is = (t, status, val, msg) => { assert.equal(t.debtStatus, status, msg); i
 
 test("Z1: DebtCurrent kleiner als die enthaltenen Teile ist ein Widerspruch", () => {
   const a = debt({ nc: 30, cur: 4, dc: 2 }); is(a, "partial"); assert.ok(a.debtPart >= 34 * B - 1); assert.match(a.debtConflict.join(), /DebtCurrent .* kleiner als die enthaltenen Teile/);
-  const b = debt({ nc: 30, cur: 2, st: 3, dc: 3 }); is(b, "partial"); assert.ok(b.debtPart >= 35 * B - 1);
+  const b = debt({ nc: 30, cur: 2, st: 3, dc: 4 }); is(b, "partial"); assert.ok(b.debtPart >= 35 * B - 1);
   is(debt({ nc: 30, tot: 34, dc: 2 }), "partial", undefined, "fälliger Teil nur als Differenz");
 });
 test("Z1: bis 2 % der Schulden gilt der höhere Betrag", () => is(debt({ nc: 30, cur: 4, dc: 3.6 }), "reported", 34));
 test("Z1, Gegenprobe: ShortTermBorrowings = DebtCurrent = fälliger Teil ist eine Zeile, kein Widerspruch", () => {
   is(debt({ nc: 30, cur: 3, st: 3, dc: 3 }), "reported", 33); is(debt({ nc: 30, cur: 2, cp: 1, st: 3, dc: 3 }), "reported", 33);
   is(debt({ nc: 30, cur: 4, dc: 6 }), "reported", 36);
+});
+// Nachtrag zu Z1: ShortTermBorrowings mit demselben Betrag wie DebtCurrent gilt als dieselbe Bilanzzeile, auch wenn der fällige Teil sie nicht belegt
+// (Entscheidung des Nutzers; bis dahin war 30 / 2 / 3 / 3 „partial“). Heuristische Annahme, nur bei gleichem Stichtag und gleicher Einheit.
+const dollar = (val, end = END) => [{ end, val, form: "10-Q", filed: "2026-10-28" }];
+const zeile = (t) => t.debtNotes.filter((x) => /dieselbe Bilanzzeile/.test(x));
+test("Z1-Nachtrag: gleicher Betrag ist eine Zeile (PepsiCo, Johnson & Johnson)", () => {
+  is(debt({ nc: 30, cur: 2, st: 3, dc: 3 }), "reported", 33);
+  is(debt({ nc: 25.881, cur: 1.469, st: 3.451, dc: 3.5 }), "reported", 29.381);
+});
+test("Z1-Nachtrag, Gegenproben: die Teile übersteigen DebtCurrent trotzdem", () => {
+  is(debt({ nc: 30, cur: 4, dc: 2 }), "partial"); is(debt({ nc: 30, cur: 2, st: 3, dc: 4 }), "partial");
+  const c = debt({ nc: 30, cur: 2, st: 3, dc: 3, cp: 2 }); is(c, "partial"); assert.match(c.debtConflict.join(), /kleiner als die enthaltenen Teile/);
+});
+test("Z1-Nachtrag: anderer Stichtag oder andere Einheit – Betragsähnlichkeit allein genügt nicht", () => {
+  const mit = (units) => debt({ nc: 30, cur: 2, dc: 3 }, (g) => { g.ShortTermBorrowings = { units }; });
+  const gleich = mit({ USD: dollar(3 * B) }); is(gleich, "reported", 33); assert.equal(zeile(gleich).length, 1);
+  for (const [was, u] of [["sechs Tage früher", { USD: dollar(3 * B, "2026-09-26") }], ["ein Tag früher", { USD: dollar(3 * B, "2026-10-01") }], ["EUR", { EUR: dollar(3 * B) }]]) {
+    const t = mit(u); is(t, "partial", undefined, was); assert.ok(t.debtPart >= 35 * B - 1, was); assert.equal(zeile(t).length, 0, was);
+  }
+  // auch wenn der fällige Teil DebtCurrent schon ergibt
+  is(debt({ nc: 30, cur: 3, dc: 3 }, (g) => { g.ShortTermBorrowings = { units: { USD: dollar(3 * B, "2026-09-26") } }; }), "partial");
+});
+test("Z1-Nachtrag: Grenze |a − b| ≤ 2 % × max(|a|, |b|), auf den Dollar genau", () => {
+  const mit = (dc, st) => debt({ nc: 30 }, (g) => { g.LongTermDebtCurrent = { units: { USD: dollar(2000 * M) } }; g.DebtCurrent = { units: { USD: dollar(dc) } }; g.ShortTermBorrowings = { units: { USD: dollar(st) } }; });
+  // [DebtCurrent, ShortTermBorrowings, eine Zeile?]; es gilt der höhere Betrag
+  for (const [dc, st, eine] of [[5000 * M, 4900 * M + 1, true], [5000 * M, 4900 * M, true], [5000 * M, 4900 * M - 1, false], [4900 * M, 5000 * M - 1, true], [4900 * M, 5000 * M, true], [4900 * M, 5000 * M + 1, false]]) {
+    const t = mit(dc, st), msg = `${dc} / ${st}`;
+    assert.equal(t.debtStatus, eine ? "reported" : "partial", msg); assert.equal(zeile(t).length, eine ? 1 : 0, msg);
+    if (eine) assert.equal(t.debt, 30 * B + Math.max(dc, st), msg);
+  }
+});
+test("Z1-Nachtrag: Die Zusammenfassung steht mit den ursprünglichen Beträgen in debtNotes", () => {
+  const n = zeile(debt({ nc: 39.4, cur: 2, st: 8.495, dc: 8.5 }));
+  assert.deepEqual(n, ["ShortTermBorrowings $8.495 Mio. und DebtCurrent $8.500 Mio. (beide 02.10.2026) als dieselbe Bilanzzeile gewertet (Abweichung 0,06 %, Annahme bis 2 %)"]);
+  // höherer Betrag gilt, genannt wird der gemeldete
+  assert.match(zeile(debt({ nc: 30, cur: 2, st: 5, dc: 4.95 })).join(), /\$5\.000 Mio\. und DebtCurrent \$4\.950 Mio\./);
+  for (const t of [{ nc: 30, cur: 2, st: 3, dc: 5 }, { nc: 30, st: 3, dc: 3 }]) assert.equal(zeile(debt(t)).length, 0, "nichts zusammengefasst");
 });
 
 // Z2 a: flSplit addiert Leasing, das im Gesamt-Tag schon steckt
